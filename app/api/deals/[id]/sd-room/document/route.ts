@@ -15,7 +15,8 @@ const REQUIRED_BEFORE_PUBLISH: Partial<Record<SDCode, SDCode[]>> = {
   // even while the client is still reviewing SD01.
   SD02: [],
   SD03: ["SD02"],
-  SD04: ["SD02"],
+  // A commercial proposal may be published independently of the action plan.
+  SD04: [],
   SD05: ["SD01", "SD02"],
 };
 
