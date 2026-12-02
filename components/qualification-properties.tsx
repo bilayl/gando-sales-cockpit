@@ -18,6 +18,7 @@ type Props = {
   kind: Kind;
   properties: CRMProperties;
   fallbackProperties?: CRMProperties;
+  associatedContacts?: Array<{ id: string | number; properties: CRMProperties }>;
 };
 
 type PropertyDefinition = {
@@ -242,7 +243,7 @@ function EditablePropertyCard({
   );
 }
 
-export function QualificationProperties({ kind, properties, fallbackProperties = {} }: Props) {
+export function QualificationProperties({ kind, properties, fallbackProperties = {}, associatedContacts = [] }: Props) {
   const [self, setSelf] = useState<CRMProperties>(properties);
   const [fallback, setFallback] = useState<CRMProperties>(fallbackProperties);
   const [definitions, setDefinitions] = useState<Record<string, PropertyDefinition>>({});
@@ -251,6 +252,10 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
   const [laterOpen, setLaterOpen] = useState(false);
   const [laterSaving, setLaterSaving] = useState(false);
   const [pendingFollowupStatus, setPendingFollowupStatus] = useState("");
+  const [selectedContactId, setSelectedContactId] = useState("");
+  const contactId = associatedContacts.length === 1 ? String(associatedContacts[0].id) : associatedContacts.some(contact => String(contact.id) === selectedContactId) ? selectedContactId : "";
+  const recordId = properties.__hubspot_id || properties.hs_object_id || "";
+  useEffect(() => setSelectedContactId(""), [recordId]);
 
   useEffect(() => setSelf(properties), [properties]);
   useEffect(() => setFallback(fallbackProperties), [fallbackProperties]);
@@ -300,6 +305,7 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           action,
+          contactId,
           reason: "Statut modifié depuis la fiche CRM",
           createTask: false,
           createNote: false,
@@ -345,6 +351,7 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             action,
+            contactId,
             reminderAt: payload.reminderAt,
             reason: payload.note,
             createTask: payload.createTask,
@@ -461,6 +468,16 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
         {metadataLoading ? <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Loader2 size={11} className="animate-spin" /> HubSpot</span> : null}
       </div>
       {kind === "company" ? <p className="mt-1.5 text-[11px] text-muted-foreground">HubSpot est la source de vérité. Le nom et le statut sont modifiables directement ici et synchronisés avec la fiche Entreprise.</p> : null}
+      {kind === "company" && associatedContacts.length > 0 ? (
+        <div className="mt-2 space-y-1">
+          <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`prospection-contact-${selfId}`}>Contact associé à synchroniser</label>
+          <select id={`prospection-contact-${selfId}`} value={contactId} onChange={event => setSelectedContactId(event.target.value)} disabled={associatedContacts.length === 1} className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm">
+            {associatedContacts.length > 1 ? <option value="">Entreprise uniquement</option> : null}
+            {associatedContacts.map(contact => <option key={String(contact.id)} value={String(contact.id)}>{[contact.properties.firstname, contact.properties.lastname].filter(Boolean).join(" ") || contact.properties.email || contact.properties.phone || `Contact ${contact.id}`}</option>)}
+          </select>
+          <p className="text-[10px] text-muted-foreground">Seul le contact choisi est mis à jour. Les autres conservent leur historique.</p>
+        </div>
+      ) : null}
       {metadataError ? <p className="mt-2 rounded-md border border-amber-400/25 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">{metadataError}</p> : null}
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {specs.map(spec => {
@@ -473,7 +490,6 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
                 key={spec.key}
                 kind={kind}
                 value={currentValue}
-                options={definition?.options || []}
                 disabled={!selfId}
                 onSave={value => saveField(spec, value)}
               />

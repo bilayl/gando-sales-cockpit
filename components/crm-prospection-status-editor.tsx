@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CalendarCheck2,
   CalendarClock,
@@ -73,7 +73,6 @@ function statusCatalog(kind: CrmRecordKind) {
 export function CRMProspectionStatusEditor({
   kind,
   value,
-  options = [],
   disabled = false,
   onSave,
 }: {
@@ -91,19 +90,8 @@ export function CRMProspectionStatusEditor({
     if (!open) setDraft(value);
   }, [open, value]);
 
-  const statuses = useMemo(() => {
-    const canonical = statusCatalog(kind);
-    const canonicalValues = new Set(canonical.map(item => item.value));
-    const extra = options
-      .filter(option => option.value && option.value !== "À travailler" && !canonicalValues.has(option.value))
-      .map(option => ({
-        value: option.value,
-        label: option.label || option.value,
-        description: "Statut disponible dans HubSpot.",
-        icon: Target,
-      }));
-    return [...canonical, ...extra];
-  }, [kind, options]);
+  // Only the canonical statuses for the current record type are selectable.
+  const statuses = statusCatalog(kind);
 
   const currentLabel = statuses.find(item => item.value === value)?.label || value || "À qualifier";
 

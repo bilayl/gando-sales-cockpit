@@ -355,7 +355,7 @@ export function CompanyDrawer({ companyId, open, onOpenChange }: Props) {
                 {p.description ? <div className="mt-3 whitespace-pre-wrap rounded-xl border border-border bg-muted/20 p-4 text-sm leading-6 text-card-foreground">{p.description}</div> : null}
               </section>
 
-              <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} />
+              <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} associatedContacts={contacts} />
 
               <section>
                 <SectionTitle

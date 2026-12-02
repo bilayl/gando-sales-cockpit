@@ -339,7 +339,7 @@ export function CRMRecordPage({ kind, recordId }: Props) {
               </div>
 
               <div className="mt-5 border-t border-border pt-4">
-                <QualificationProperties kind={kind} properties={{ ...p, __hubspot_id: p.__hubspot_id || recordId }} fallbackProperties={kind === "company" ? (data?.contacts?.[0]?.properties || {}) : {}} />
+                <QualificationProperties kind={kind} properties={{ ...p, __hubspot_id: p.__hubspot_id || recordId }} fallbackProperties={kind === "company" ? (data?.contacts?.[0]?.properties || {}) : {}} associatedContacts={kind === "company" ? (data?.contacts || []) : []} />
               </div>
 
               <div className="mt-5 border-t border-border pt-4">

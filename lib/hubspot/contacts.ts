@@ -67,7 +67,7 @@ const COMPANY_OUTCOME_MAP: Record<string, { callStatus: string; leadStatus?: str
   "À rappeler": { callStatus: "a_rappeler", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
   "A Rappeler": { callStatus: "a_rappeler", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
   "Intéressé": { callStatus: "interesse", leadStatus: "CONNECTED", prospectionStatus: "Contact établi" },
-  "RDV pris": { callStatus: "interesse", leadStatus: "OPEN_DEAL", prospectionStatus: "Opportunité" },
+  "RDV pris": { callStatus: "interesse", leadStatus: "CONNECTED", prospectionStatus: "Démo prévue" },
   "Pas intéressé": { callStatus: "pas_interesse", leadStatus: "UNQUALIFIED", prospectionStatus: "Pas intéressé" },
   "Hors cible": { callStatus: "hors_cible", leadStatus: "UNQUALIFIED", prospectionStatus: "Perdu" },
   "Numéro invalide": { callStatus: "numero_invalide", leadStatus: "UNQUALIFIED", prospectionStatus: "Perdu" },
@@ -108,7 +108,12 @@ export async function saveCallOutcome(contactId: string, outcome: string, remind
   let updatedCompany = null;
   const companyId = contact.associations?.companies?.results?.[0]?.id;
   const companyOutcome = COMPANY_OUTCOME_MAP[outcome];
-  if (companyId && companyOutcome) {
+  if (companyId && companyOutcome && !["Numéro invalide", "Hors cible", "Pas intéressé"].includes(outcome)) {
+    const currentCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(companyId)}?properties=statut_prospection,lifecyclestage,hs_lead_status`);
+    const current = currentCompany.properties || {};
+    if (String(current.lifecyclestage || "").toLowerCase() === "customer" || current.hs_lead_status === "OPEN_DEAL" || ["Démo prévue", "Opportunité", "Gagné", "Perdu", "Pas intéressé"].includes(current.statut_prospection)) {
+      return { contact: updatedContact, company: null, task: null };
+    }
     await ensureCompanyProspectionOptions();
     const companyProperties: Record<string, string> = {
       statut_de_lappel: companyOutcome.callStatus,
