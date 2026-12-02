@@ -18,7 +18,7 @@ const OPTIONAL = new Set<SDCode>(["SD03", "SD04"]);
 const REQUIRED_BEFORE: Partial<Record<SDCode, SDCode[]>> = {
   SD02: [],
   SD03: ["SD02"],
-  SD04: ["SD02"],
+  SD04: [],
   SD05: ["SD01", "SD02"],
 };
 
@@ -202,7 +202,7 @@ export function SDRoomStageEditorV2({ dealId }: { dealId: string }) {
   const StageIcon = stageIcon;
 
   return <div className="page-shell min-h-screen p-5 lg:p-7"><div className="mx-auto max-w-[1500px] space-y-5">
-    <header className="rounded-2xl border border-border bg-card p-5"><div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between"><div><div className="text-xs font-bold uppercase tracking-[.15em] text-primary">Parcours de closing</div><h1 className="mt-1 text-2xl font-bold">De l’accord de principe à la signature</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">SD02 pilote le deal avec un plan partagé. SD03 cadre la solution si nécessaire. SD04 transforme le business case en pitch deck. SD05 devient le dossier contractuel jusqu’à la signature.</p></div><Badge variant="outline" className="w-fit">SD01 → SD02 → SD04 → SD05</Badge></div></header>
+    <header className="rounded-2xl border border-border bg-card p-5"><div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between"><div><div className="text-xs font-bold uppercase tracking-[.15em] text-primary">Parcours de closing</div><h1 className="mt-1 text-2xl font-bold">De l’accord de principe à la signature</h1><p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">SD02 pilote le deal avec un plan partagé. SD03 cadre la solution si nécessaire. SD04 transforme le business case en pitch deck. SD05 devient le dossier contractuel jusqu’à la signature.</p></div><Badge variant="outline" className="w-fit">SD02 et SD04 en parallèle · SD05</Badge></div></header>
 
     <nav className="grid gap-2 md:grid-cols-4">{CODES.map(code => { const doc = data?.documents.find(item => item.code === code); const optional = OPTIONAL.has(code); return <button type="button" key={code} onClick={() => selectStage(code)} className={cn("rounded-xl border p-3 text-left transition", active === code ? "border-primary bg-primary/[.08] shadow-sm" : "border-border bg-card hover:border-primary/30")}><div className="flex items-center justify-between"><span className="text-xs font-bold text-primary">{code}</span>{doc?.status === "validated" ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : null}</div><div className="mt-1 text-xs font-semibold">{SD_STAGE_META[code].title}</div><div className="mt-1 text-[10px] text-muted-foreground">{optional ? "Facultatif" : "Obligatoire"} · {doc?.status || "draft"}</div></button>; })}</nav>
 
