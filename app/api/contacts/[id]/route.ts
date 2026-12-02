@@ -34,6 +34,7 @@ const COMPANY_STATUS_SCORE: Record<string, number> = {
   "Contact établi": 70,
   "À relancer": 80,
   "Ultérieur": 60,
+  "Démo prévue": 85,
   "Opportunité": 90,
   "Gagné": 100,
   "Pas intéressé": 10,
@@ -81,7 +82,7 @@ function companyWorkflowFromContact(properties: Record<string, string | null | u
   const rawCall = lastMultiValue(properties.statut_de_lappel);
   const callStatus = COMPANY_CALL_STATUS[rawCall] || rawCall;
 
-  if (contactStatus === "RDV booké") return { status: "Opportunité", leadStatus: "OPEN_DEAL", callStatus: callStatus || "interesse" };
+  if (contactStatus === "RDV booké") return { status: "Démo prévue", leadStatus: "CONNECTED", callStatus: "interesse" };
   if (contactStatus === "Conversation" && !["interesse_mais", "en_attente_decision"].includes(callStatus)) {
     return { status: "Contact établi", leadStatus: "CONNECTED", callStatus: callStatus || "interesse" };
   }
@@ -125,6 +126,13 @@ async function syncCompanyProspectionFromContact(
   if (!companyRow?.hubspot_id) return;
 
   const workflow = companyWorkflowFromContact(contactProperties);
+  // A contact outcome must not reopen an advanced or closed company, or
+  // disqualify an entire account because one of its contacts is invalid.
+  const currentCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(String(companyRow.hubspot_id))}?properties=statut_prospection,lifecyclestage,hs_lead_status`);
+  const current = currentCompany.properties || {};
+  if (String(current.lifecyclestage || "").toLowerCase() === "customer" || current.hs_lead_status === "OPEN_DEAL" ||
+      ["Démo prévue", "Opportunité", "Gagné", "Perdu", "Pas intéressé"].includes(current.statut_prospection)) return;
+  if (["Perdu", "Pas intéressé"].includes(workflow.status)) return;
   const reminder = contactProperties.date_recyclage || contactProperties.date_prochaine_relance || "";
   const companyProperties: Record<string, string> = {
     statut_prospection: workflow.status,
@@ -150,7 +158,7 @@ async function syncCompanyProspectionFromContact(
     qualification_last_call_status: workflow.callStatus || companyRow.qualification_last_call_status || null,
     qualification_source: "sales_cockpit_setter",
   }).eq("hubspot_id", String(companyRow.hubspot_id));
-  if (error) console.error("Supabase sync company from contact:", error.message);
+  if (error) throw new Error(`Contact enregistré dans HubSpot, mais synchronisation locale de l’entreprise échouée : ${error.message}`);
 }
 
 async function refreshRecommendationScores() {
@@ -229,7 +237,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         job_title: props.jobtitle ?? null,
         owner_hubspot_id: props.hubspot_owner_id ?? null,
       }).eq("hubspot_id", id);
-      if (error) console.error("Supabase update contact:", error.message);
+      if (error) throw new Error(`Contact enregistré dans HubSpot, mais synchronisation locale échouée : ${error.message}`);
       else {
         if (Object.keys(properties).some(key => PROSPECTION_KEYS.has(key))) {
           await syncCompanyProspectionFromContact(supabase, existing, props, "fiche contact");
