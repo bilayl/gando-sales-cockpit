@@ -110,8 +110,6 @@ export function SD04OfferBuilder({ dealId }: { dealId: string }) {
   const document = data?.documents.find(item => item.code === "SD04");
   const locked = document?.status === "validated";
   const published = document?.status === "published" || locked;
-  const sd02Validated = data?.documents.find(item => item.code === "SD02")?.status === "validated";
-  const canPublish = Boolean(sd02Validated);
   const fileUrl = value.proposalFileUrl || (pdf(value.deckSubtitle) ? value.deckSubtitle : "");
   const fileName = value.proposalFileName || value.deckTitle || "Proposition commerciale.pdf";
   const economics = value.gandoEconomics || createEmptySD04().gandoEconomics;
@@ -268,7 +266,6 @@ export function SD04OfferBuilder({ dealId }: { dealId: string }) {
   async function save(publish: boolean) {
     if (working || locked) return;
     if (!canSave) return toast.error(mode === "file" ? "Importez d'abord votre PDF." : "Ajoutez au minimum un titre.");
-    if (publish && !canPublish) return toast.error("Le SD02 doit être validé avant la publication du SD04.");
     if (publish && !canPublishContent) return toast.error("Complétez le titre et les éléments commerciaux de la proposition.");
     if (publish && mode === "visual" && economics.gandoRatePercent <= 0) return toast.error("Renseignez le tarif Gando pour calculer le prix locataire.");
     if (publish && mode === "visual" && !pricesConfirmed) return toast.error("Confirmez les tarifs Gando et la marge du loueur avant publication.");
@@ -321,10 +318,9 @@ export function SD04OfferBuilder({ dealId }: { dealId: string }) {
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => setTab(tab === "editor" ? "preview" : "editor")}><Eye className="mr-2 size-4" />{tab === "editor" ? "Aperçu client" : "Revenir à l'édition"}</Button>
             <Button variant="outline" disabled={working || uploading || locked || !canSave} onClick={() => void save(false)}><Save className="mr-2 size-4" />Enregistrer</Button>
-            <Button disabled={working || uploading || locked || !canPublish || !canPublishContent || (mode === "visual" && !pricesConfirmed)} onClick={() => void save(true)}>{working ? <Loader2 className="mr-2 size-4 animate-spin" /> : <Send className="mr-2 size-4" />}{published ? "Republier" : "Publier"}</Button>
+            <Button disabled={working || uploading || locked || !canPublishContent || (mode === "visual" && !pricesConfirmed)} onClick={() => void save(true)}>{working ? <Loader2 className="mr-2 size-4 animate-spin" /> : <Send className="mr-2 size-4" />}{published ? "Republier" : "Publier"}</Button>
           </div>
         </div>
-        {!canPublish && !locked ? <div className="border-t border-amber-500/15 bg-amber-500/[0.06] px-5 py-3 text-[12px] leading-5 text-amber-700 lg:px-6">Vous pouvez préparer et enregistrer le SD04 dès maintenant. La publication nécessite la validation du SD02 par le client.</div> : null}
         {locked ? <div className="border-t border-emerald-500/15 bg-emerald-500/[0.06] px-5 py-3 text-[12px] text-emerald-700">La proposition est validée : son contenu est figé. Le document signé se gère séparément dans SD05.</div> : null}
         {published && roomUrl ? <div className="flex flex-wrap items-center gap-2 border-t border-border px-5 py-3 lg:px-6">
           <div className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">{roomUrl}</div>
@@ -448,7 +444,7 @@ export function SD04OfferBuilder({ dealId }: { dealId: string }) {
       <div className="flex flex-wrap items-center justify-end gap-2 pb-10">
         <span className="mr-auto text-[11px] text-muted-foreground">Le brouillon reste interne. Aucun envoi automatique au client.</span>
         <Button variant="outline" disabled={working || uploading || locked || !canSave} onClick={() => void save(false)}><Save className="mr-2 size-4" />Enregistrer le brouillon</Button>
-        <Button disabled={working || uploading || locked || !canPublish || !canPublishContent} onClick={() => void save(true)}><Send className="mr-2 size-4" />Publier dans SD04</Button>
+        <Button disabled={working || uploading || locked || !canPublishContent} onClick={() => void save(true)}><Send className="mr-2 size-4" />Publier dans SD04</Button>
       </div>
     </div>
   </div>;
