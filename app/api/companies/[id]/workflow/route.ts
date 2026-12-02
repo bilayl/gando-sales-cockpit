@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hubspotJson } from "@/lib/hubspot";
-import { ensureCompanyQualificationProperties } from "@/lib/hubspot/qualification-schema";
+import { ensureCompanyQualificationProperties, ensureContactProspectionOptions } from "@/lib/hubspot/qualification-schema";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { createCompanyReminderTask } from "@/lib/hubspot/tasks";
 import { createGoogleCalendarEvent, isGoogleConfigured } from "@/lib/google";
@@ -32,7 +32,7 @@ const HUBSPOT_LEAD_STATUS: Partial<Record<WorkflowAction, string>> = {
 };
 
 const PROSPECTION_LABEL: Record<WorkflowAction, string> = {
-  NEW: "À travailler",
+  NEW: "À contacter",
   OPEN: "À contacter",
   ATTEMPTED_TO_CONTACT: "Tentative",
   CONNECTED: "Contact établi",
@@ -43,6 +43,13 @@ const PROSPECTION_LABEL: Record<WorkflowAction, string> = {
   WON: "Gagné",
   NOT_INTERESTED: "Pas intéressé",
   LOST: "Perdu",
+};
+
+const CONTACT_STATUS: Record<WorkflowAction, string> = {
+  NEW: "À prospecter", OPEN: "À prospecter", ATTEMPTED_TO_CONTACT: "En prospection",
+  CONNECTED: "Conversation", FOLLOW_UP: "En prospection", LATER: "À recycler",
+  DEMO_SCHEDULED: "RDV booké", OPEN_DEAL: "Conversation", WON: "Gagné",
+  NOT_INTERESTED: "Pas intéressé", LOST: "Perdu",
 };
 
 const QUALIFICATION_SCORE: Record<WorkflowAction, number> = {
@@ -120,12 +127,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       if (reminderAt.getTime() <= Date.now()) return NextResponse.json({ error: "La date de reprise doit être dans le futur" }, { status: 400 });
     }
 
-    const schema = await ensureCompanyQualificationProperties().catch(() => ({ available: [] as string[], created: [] as string[], unavailable: [] }));
-    const company = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(id)}?properties=name,domain,hubspot_owner_id,hs_lead_status,lifecyclestage,statut_de_lappel,date_de_rappel`);
+    const schema = await ensureCompanyQualificationProperties();
+    if (!schema.available.includes("statut_prospection")) {
+      return NextResponse.json({ error: "Statut prospection indisponible dans HubSpot.", details: schema.unavailable }, { status: 409 });
+    }
+    const company = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(id)}?properties=name,domain,hubspot_owner_id,hs_lead_status,lifecyclestage,statut_de_lappel,date_de_rappel,statut_prospection&associations=contacts`);
+    const associatedIds: string[] = (company.associations?.contacts?.results || []).map((item: any) => String(item.id));
+    const requestedContactId = String(body.contactId || "").trim();
+    if (requestedContactId && !associatedIds.includes(requestedContactId)) {
+      return NextResponse.json({ error: "Ce contact n’est pas associé à cette entreprise." }, { status: 400 });
+    }
+    const contactId = requestedContactId || (associatedIds.length === 1 && !company.associations?.contacts?.paging?.next ? associatedIds[0] : "");
+    if (contactId) await ensureContactProspectionOptions();
     const properties: Record<string, string> = {};
     const leadStatus = HUBSPOT_LEAD_STATUS[action];
     if (leadStatus) properties.hs_lead_status = leadStatus;
-    if (schema.available.includes("statut_prospection")) properties.statut_prospection = PROSPECTION_LABEL[action];
+    properties.statut_prospection = PROSPECTION_LABEL[action];
 
     if (action !== "WON" && String(company.properties?.lifecyclestage || "").toLowerCase() === "customer") {
       properties.lifecyclestage = "";
@@ -189,7 +206,37 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         qualification_last_call_status: properties.statut_de_lappel || existing.qualification_last_call_status || null,
         qualification_source: "sales_cockpit_manual",
       }).eq("hubspot_id", id);
-      if (error) console.error("Supabase workflow company:", error.message);
+      if (error) throw new Error(`Statut enregistré dans HubSpot, mais synchronisation locale échouée : ${error.message}`);
+    }
+
+    let updatedContact: any = null;
+    if (contactId) {
+      try {
+        const currentContact = await hubspotJson(`/crm/objects/2026-03/contacts/${encodeURIComponent(contactId)}?properties=statut_prospection,date_prochaine_relance,date_recyclage`);
+        const contactStatus = action === "OPEN_DEAL" && currentContact.properties?.statut_prospection === "RDV booké"
+          ? "RDV booké" : CONTACT_STATUS[action];
+        const contactProperties = {
+          statut_prospection: contactStatus,
+          date_prochaine_relance: action === "FOLLOW_UP" && reminderAt ? reminderAt.toISOString() : "",
+          date_recyclage: action === "LATER" && reminderAt ? reminderAt.toISOString() : "",
+        };
+        updatedContact = await hubspotJson(`/crm/objects/2026-03/contacts/${encodeURIComponent(contactId)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ properties: contactProperties }),
+        });
+        const { data: localContact, error: contactReadError } = await supabase.from("contacts").select("*").eq("hubspot_id", contactId).maybeSingle();
+        if (contactReadError) throw contactReadError;
+        if (localContact) {
+          const { error } = await supabase.from("contacts").update({
+            raw_data: { ...localContact.raw_data, ...updatedContact, properties: { ...localContact.raw_data?.properties, ...contactProperties, ...updatedContact.properties } },
+            hubspot_updated_at: updatedContact.updatedAt || new Date().toISOString(),
+          }).eq("hubspot_id", contactId);
+          if (error) throw error;
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String((error as any)?.message || error);
+        return NextResponse.json({ error: `Entreprise enregistrée dans HubSpot, mais synchronisation du contact incomplète : ${message}` }, { status: 502 });
+      }
     }
 
     let task: any = null;
@@ -248,6 +295,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const companyResponse = {
       ...updated,
       properties: {
+        ...properties,
         ...(updated.properties || {}),
         qualification_status: PROSPECTION_LABEL[action],
         qualification_score: String(QUALIFICATION_SCORE[action]),
@@ -258,14 +306,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
     return NextResponse.json({
       company: companyResponse,
-      contact: null,
+      contact: updatedContact,
       task,
       note,
       calendar,
       workflow: {
         action,
         reminderAt: reminderAt?.toISOString() || null,
-        contactId: null,
+        contactId: contactId || null,
         automationOwner: "company",
       },
     });
