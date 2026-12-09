@@ -21,7 +21,8 @@ export function DealRoomShell({ children }: { children: ReactNode }) {
             <span className="hidden sm:inline">Retour au Cockpit</span>
           </Link>
           <div className="h-4 w-px bg-border/70" />
-          <span className="truncate text-[12px] font-medium text-muted-foreground">Deal Room</span>
+          <Link href="/deal-room" className="shrink-0 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground">Deals</Link>
+          <Link href="/deal-room/pipeline-review" className="shrink-0 rounded-md px-2 py-1 text-xs font-semibold text-primary hover:bg-muted">Pipeline review</Link>
         </div>
 
         <ThemeToggle />

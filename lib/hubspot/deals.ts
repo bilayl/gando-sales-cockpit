@@ -1660,3 +1660,51 @@ export async function processDealRoomAction(id: string, input: DealRoomActionInp
 
 export const dealRoomBlockers = BLOCKER_CATEGORIES;
 export const dealRoomClosingPlanStepsLabels = CLOSING_PLAN_STEPS.map(step => step.label);
+
+// Pipeline review: batch the few associations needed for all open CRM deals.
+export async function getPipelineReviewDeals() {
+  await readCustomDealProperties();
+  const [allDeals, owners, stageData, portalId] = await Promise.all([
+    searchAllDeals(readyDealProperties()), readOwners(), readDealStageAndPipelines(), readPortalId(),
+  ]);
+  const open = allDeals.filter(deal => !isClosed(deal));
+  const ids = open.map(deal => String(deal.id));
+  const [companies, tasks, meetings] = await Promise.all([
+    batchAssociations(ids, "companies"), batchAssociations(ids, "tasks"), batchAssociations(ids, "meetings"),
+  ]);
+  const [companyRows, taskRows, meetingRows] = await Promise.all([
+    batchRead("companies", [...companies.values()].flat()),
+    batchRead("tasks", [...tasks.values()].flat()),
+    batchRead("meetings", [...meetings.values()].flat()),
+  ]);
+  const results = open.map(deal => {
+    const id = String(deal.id);
+    const p = deal.properties || {};
+    const stage = p.dealstage ? stageData.stages.get(p.dealstage) : undefined;
+    const companyId = companies.get(id)?.[0] || p.associatedcompanyid || "";
+    const company = companyRows.get(companyId);
+    const actions = (tasks.get(id) || []).map(key => taskRows.get(key)).filter(task => task && !["COMPLETED", "DEFERRED"].includes((task.properties?.hs_task_status || "").toUpperCase()))
+      .map(task => ({ subject: task?.properties?.hs_task_subject || "Tâche à traiter", dueAt: task?.properties?.hs_timestamp || null }));
+    for (const key of meetings.get(id) || []) {
+      const m = meetingRows.get(key)?.properties;
+      const date = m?.hs_meeting_start_time || m?.hs_timestamp;
+      if (date && parseDate(date) && parseDate(date)!.getTime() > Date.now() && ["", "SCHEDULED", "UNREVIEWED"].includes((m?.hs_meeting_outcome || "").toUpperCase())) {
+        actions.push({ subject: m?.hs_meeting_title || "Rendez-vous", dueAt: date });
+      }
+    }
+    actions.sort((a,b) => (parseDate(a.dueAt)?.getTime() ?? Infinity) - (parseDate(b.dueAt)?.getTime() ?? Infinity));
+    const first = actions[0];
+    const nextStep = p.hs_next_step?.trim() || null;
+    return {
+      id, title: fullName(p.dealname), company: company?.properties?.name || fullName(p.dealname),
+      owner: (p.hubspot_owner_id && owners.get(p.hubspot_owner_id)) || null,
+      stage: stage?.label || "Étape inconnue", pipeline: stage?.pipelineLabel || "Pipeline non renseigné",
+      probability: stage?.probability ?? null, amount: toNumber(p.amount), annual: toNumber(p.potential_arr),
+      volume: toNumber(p.potential_volume), closeDate: p.closedate || null,
+      nextStep: first?.subject || nextStep, dueAt: first?.dueAt || (nextStep ? p.notes_next_activity_date || null : null),
+      blockers: (p.dr_blockers || "").split(/[;,]/).map(s => s.trim()).filter(Boolean),
+      href: portalId ? `https://app.hubspot.com/contacts/${portalId}/record/0-3/${id}` : null,
+    };
+  });
+  return { results, limited: allDeals.length >= 2000 };
+}
