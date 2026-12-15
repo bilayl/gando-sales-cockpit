@@ -1,0 +1,31 @@
+name: Discord PR Notification
+
+on:
+  pull_request:
+    types: [opened, reopened]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send Discord notification
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.ref }}
+        run: |
+          jq -n \
+            --arg title "$PR_TITLE" \
+            --arg author "$PR_AUTHOR" \
+            --arg url "$PR_URL" \
+            --arg base "$PR_BASE" \
+            --arg head "$PR_HEAD" \
+            '{content: "🚀 New Pull Request created (Sales Cockpit):\n\n\($title)\n\nAuthor: \($author)\n🌿 Branch: \($base) <- \($head)\n👀 Need review : @here \n\nURL: \($url)"}' \
+            | curl -fsS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK"
