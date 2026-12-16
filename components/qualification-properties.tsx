@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Briefcase, Check, FileText, Globe, Loader2, MapPin, Pencil, SlidersHorizontal, X } from "lucide-react";
+import { Briefcase, Check, FileText, Globe, Loader2, MapPin, Pencil, SlidersHorizontal, Target, X } from "lucide-react";
 import { toast } from "sonner";
 import { CompanyLaterFollowupDialog, type LaterFollowupPayload } from "@/components/company-later-followup-dialog";
 import { CRMProspectionStatusEditor } from "@/components/crm-prospection-status-editor";
+import { Badge } from "@/components/ui/badge";
+import { readProspection } from "@/lib/crm/prospection";
 
 type CRMProperties = Record<string, string | null | undefined>;
 type Kind = "contact" | "company";
@@ -19,6 +21,9 @@ type Props = {
   properties: CRMProperties;
   fallbackProperties?: CRMProperties;
   associatedContacts?: Array<{ id: string | number; properties: CRMProperties }>;
+  // The status tile only shows the status (no editor) and the « Contact associé à
+  // synchroniser » block is hidden: the status changes at the end of a call.
+  readOnlyProspection?: boolean;
 };
 
 type PropertyDefinition = {
@@ -243,7 +248,23 @@ function EditablePropertyCard({
   );
 }
 
-export function QualificationProperties({ kind, properties, fallbackProperties = {}, associatedContacts = [] }: Props) {
+// Same tile as the status editor, without its edit button.
+function ReadOnlyStatusTile({ label }: { label: string }) {
+  return (
+    <div className="rounded-lg border border-border bg-card px-3 py-2.5">
+      <div className="flex min-w-0 items-center gap-2 text-[11px] font-medium text-muted-foreground">
+        <Target size={13} className="shrink-0 text-primary" />
+        <span className="truncate">Statut prospection</span>
+      </div>
+      <div className="mt-1 flex items-center gap-2">
+        <span className="text-sm font-medium text-foreground">{label || "À qualifier"}</span>
+        {label ? <Badge variant="outline" className="h-5 px-1.5 text-[9px]">Actuel</Badge> : null}
+      </div>
+    </div>
+  );
+}
+
+export function QualificationProperties({ kind, properties, fallbackProperties = {}, associatedContacts = [], readOnlyProspection = false }: Props) {
   const [self, setSelf] = useState<CRMProperties>(properties);
   const [fallback, setFallback] = useState<CRMProperties>(fallbackProperties);
   const [definitions, setDefinitions] = useState<Record<string, PropertyDefinition>>({});
@@ -467,8 +488,14 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
         </div>
         {metadataLoading ? <span className="flex items-center gap-1.5 text-[10px] text-muted-foreground"><Loader2 size={11} className="animate-spin" /> HubSpot</span> : null}
       </div>
-      {kind === "company" ? <p className="mt-1.5 text-[11px] text-muted-foreground">HubSpot est la source de vérité. Le nom et le statut sont modifiables directement ici et synchronisés avec la fiche Entreprise.</p> : null}
-      {kind === "company" && associatedContacts.length > 0 ? (
+      {kind === "company" ? (
+        <p className="mt-1.5 text-[11px] text-muted-foreground">
+          {readOnlyProspection
+            ? "HubSpot est la source de vérité. Le statut se met à jour à la fin de l’appel."
+            : "HubSpot est la source de vérité. Le nom et le statut sont modifiables directement ici et synchronisés avec la fiche Entreprise."}
+        </p>
+      ) : null}
+      {kind === "company" && !readOnlyProspection && associatedContacts.length > 0 ? (
         <div className="mt-2 space-y-1">
           <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`prospection-contact-${selfId}`}>Contact associé à synchroniser</label>
           <select id={`prospection-contact-${selfId}`} value={contactId} onChange={event => setSelectedContactId(event.target.value)} disabled={associatedContacts.length === 1} className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm">
@@ -483,6 +510,15 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
         {specs.map(spec => {
           const definition = definitions[spec.property];
           const currentValue = String(valueFor(spec, kind, self, fallback) || "");
+
+          if (spec.key === "prospection" && readOnlyProspection) {
+            return (
+              <ReadOnlyStatusTile
+                key={spec.key}
+                label={kind === "company" ? readProspection({ properties: self }).statut : currentValue}
+              />
+            );
+          }
 
           if (spec.key === "prospection") {
             return (

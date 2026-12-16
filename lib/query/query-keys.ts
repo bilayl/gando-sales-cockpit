@@ -23,6 +23,8 @@ export const queryKeys = {
   prospection: {
     assignments: ["prospection", "assignments"] as const,
     session: (companyIds: string[]) => ["prospection", "session", companyIds] as const,
+    // Every session query, whatever the companies it was built for.
+    allSessions: ["prospection", "session"] as const,
   },
   kpi: {
     all: ["kpi"] as const,
