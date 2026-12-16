@@ -1,0 +1,7 @@
+# Chaque PR demande automatiquement la review des membres de l'équipe ci-dessous
+# (l'auteur de la PR n'est jamais sollicité pour sa propre PR).
+# L'obligation d'avoir une approbation avant merge est portée par la règle de branche
+# GitHub sur `main`, pas par ce fichier.
+# Doc : https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+*       @bilayl @OlivierDevMaster @Tomuchi @NyAndriaX
