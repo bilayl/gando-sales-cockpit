@@ -5,7 +5,8 @@ import { ArrowLeft, Check, Filter, MapPin, Search, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { COMPANY_PIPELINE, deriveCompanyStage } from "@/components/company-prospection-board";
+import { companyProspection, type CompanyWithProspection } from "@/lib/crm/company-queue";
+import { PROSPECTION_STATUSES } from "@/lib/crm/prospection";
 import {
   COMPANY_FILTER_LABELS,
   activeCompanyFilterCount,
@@ -15,7 +16,7 @@ import {
   type CompanyFilters,
 } from "@/lib/company-multi-filters";
 
-type Company = { id: string; properties: Record<string, string | null | undefined> };
+type Company = CompanyWithProspection & { id: string; properties: Record<string, string | null | undefined> };
 type Owner = { id: string; firstName?: string; lastName?: string; email?: string };
 type Option = { value: string; label: string; count: number };
 
@@ -38,7 +39,10 @@ const FILTER_ORDER: CompanyFilterKey[] = [
   "prospectionStatus",
 ];
 
-const STAGE_LABELS = Object.fromEntries(COMPANY_PIPELINE.map(item => [item.value, item.label]));
+function statusRank(status: string) {
+  const rank = (PROSPECTION_STATUSES as readonly string[]).indexOf(status);
+  return rank === -1 ? PROSPECTION_STATUSES.length : rank;
+}
 
 function ownerLabel(owner: Owner) {
   return [owner.firstName, owner.lastName].filter(Boolean).join(" ") || owner.email || owner.id;
@@ -72,32 +76,35 @@ export function CompanyMultiFilter({ companies, owners, value, onChange }: Props
     return () => document.removeEventListener("mousedown", closeOnOutside);
   }, []);
 
+  // The status of each company, read once by the status module.
+  const statuses = useMemo(() => companies.map(company => companyProspection(company).statut), [companies]);
+
   const optionsByKey = useMemo(() => {
     const result = {} as Record<CompanyFilterKey, Option[]>;
     for (const key of FILTER_ORDER) {
       const counts = new Map<string, number>();
-      for (const company of companies) {
-        const stage = deriveCompanyStage(company);
-        const uniqueValues = [...new Set(companyPropertyValues(company.properties, key, stage).map(item => String(item || "").trim()).filter(Boolean))];
+      // The status filter always offers the 6 statuses, even those nobody has yet.
+      if (key === "stage") for (const status of PROSPECTION_STATUSES) counts.set(status, 0);
+      companies.forEach((company, position) => {
+        const uniqueValues = [...new Set(companyPropertyValues(company.properties, key, statuses[position]).map(item => String(item || "").trim()).filter(Boolean))];
         for (const item of uniqueValues) counts.set(item, (counts.get(item) || 0) + 1);
-      }
+      });
       for (const selected of value[key] || []) {
         if (!counts.has(selected)) counts.set(selected, 0);
       }
       result[key] = [...counts.entries()]
         .map(([optionValue, count]) => ({
           value: optionValue,
-          label: key === "owner"
-            ? ownerNames.get(optionValue) || optionValue
-            : key === "stage"
-              ? STAGE_LABELS[optionValue] || optionValue
-              : optionValue,
+          label: key === "owner" ? ownerNames.get(optionValue) || optionValue : optionValue,
           count,
         }))
-        .sort((a, b) => a.label.localeCompare(b.label, "fr", { numeric: true, sensitivity: "base" }));
+        // Statuses keep the order of the process, the other lists are alphabetical.
+        .sort((a, b) => key === "stage"
+          ? statusRank(a.value) - statusRank(b.value)
+          : a.label.localeCompare(b.label, "fr", { numeric: true, sensitivity: "base" }));
     }
     return result;
-  }, [companies, ownerNames, value]);
+  }, [companies, statuses, ownerNames, value]);
 
   const currentOptions = activeKey ? optionsByKey[activeKey] : [];
   const selectedValues = activeKey ? value[activeKey] || [] : [];
@@ -108,7 +115,6 @@ export function CompanyMultiFilter({ companies, owners, value, onChange }: Props
 
   function displayLabel(key: CompanyFilterKey, optionValue: string) {
     if (key === "owner") return ownerNames.get(optionValue) || optionValue;
-    if (key === "stage") return STAGE_LABELS[optionValue] || optionValue;
     return optionValue;
   }
 
