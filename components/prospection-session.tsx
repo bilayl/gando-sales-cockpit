@@ -1,12 +1,10 @@
 "use client";
 import { WithAlloCallButton } from "@/components/withallo-call-button";
 
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Briefcase,
   Building2,
-  CalendarCheck2,
   CalendarClock,
   CheckCircle2,
   ChevronLeft,
@@ -20,27 +18,26 @@ import {
   MapPin,
   Phone,
   PhoneCall,
-  PhoneOff,
   SkipForward,
-  ThumbsDown,
   UserRound,
   Users,
-  UserX,
 } from "lucide-react";
 import { toast } from "sonner";
 import { CallObjectionCoachPanel } from "@/components/call-objection-coach-panel";
+import { CallResultDialog } from "@/components/call-result-dialog";
 import { PostCallEmailButton } from "@/components/post-call-email-button";
 import { COMPANY_PIPELINE, deriveCompanyStage, type CompanyStage } from "@/components/company-prospection-board";
 import { QualificationProperties } from "@/components/qualification-properties";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { buildCallObjectionCoach } from "@/lib/call-objection-coach";
 import { compareCompanyProspectionPriority, getCompanyProspectionDecision } from "@/lib/company-prospection-priority";
 import { getSessionCallTimeForProperties } from "@/lib/call-timing";
+import { isClosedForCalling, previewReminder, savedMessage, type CallResultPayload, type ContactRecord } from "@/lib/crm/call-result-form";
+import { CALL_RESULTS, readProspection } from "@/lib/crm/prospection";
 import { useProspectionSessionData, type ProspectionTaskSummary as TaskSummary } from "@/hooks/queries/use-prospection-session";
-import { queryKeys } from "@/lib/query/query-keys";
+import { useSaveCallResult } from "@/hooks/use-save-call-result";
 import { useProspectionStore } from "@/stores/prospection-store";
 
 type Company = { id: string; properties: Record<string, string | null | undefined> };
@@ -52,22 +49,7 @@ type Props = {
   onOpenCompany: (companyId: string) => void;
 };
 
-type CallOutcome = "MEETING" | "FOLLOW_UP" | "NO_ANSWER" | "NOT_INTERESTED" | "WRONG_CONTACT";
-
 const STAGE_LABELS = Object.fromEntries(COMPANY_PIPELINE.map(column => [column.value, column.label])) as Record<CompanyStage, string>;
-
-const OUTCOMES: Array<{
-  value: CallOutcome;
-  label: string;
-  description: string;
-  icon: typeof Phone;
-}> = [
-  { value: "MEETING", label: "RDV pris", description: "Sort de la file setter", icon: CalendarCheck2 },
-  { value: "FOLLOW_UP", label: "À rappeler", description: "Revient à la date choisie", icon: CalendarClock },
-  { value: "NO_ANSWER", label: "Pas de réponse", description: "Relance auto programmée", icon: PhoneOff },
-  { value: "NOT_INTERESTED", label: "Pas intéressé", description: "Sort de la prospection active", icon: ThumbsDown },
-  { value: "WRONG_CONTACT", label: "Mauvais contact", description: "À enrichir / autre interlocuteur", icon: UserX },
-];
 
 function taskRank(summary?: TaskSummary) {
   if (!summary) return 4;
@@ -87,24 +69,6 @@ function formatDateTime(value?: string | null) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
-}
-
-function toLocalInputValue(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function reminderPreset(days: number, hour = 9) {
-  const date = new Date();
-  date.setDate(date.getDate() + days);
-  date.setHours(hour, 0, 0, 0);
-  return toLocalInputValue(date);
-}
-
-function inTwoHours() {
-  const date = new Date(Date.now() + 2 * 60 * 60 * 1000);
-  date.setMinutes(0, 0, 0);
-  return toLocalInputValue(date);
 }
 
 function taskLabel(summary?: TaskSummary) {
@@ -150,10 +114,13 @@ function CompanyProfilePanel({
   companyId,
   fallbackCompany,
   onOpenCompany,
+  onContactsLoaded,
 }: {
   companyId: string;
   fallbackCompany: Company;
   onOpenCompany: (companyId: string) => void;
+  // The end-of-call window lists these contacts for « Mauvais contact ».
+  onContactsLoaded: (companyId: string, contacts: ContactRecord[]) => void;
 }) {
   const [data, setData] = useState<any>(null);
   const [clock, setClock] = useState(Date.now);
@@ -175,7 +142,10 @@ function CompanyProfilePanel({
         if (!response.ok) throw new Error(body.error || "Impossible de charger la fiche entreprise");
         return body;
       })
-      .then(companyData => setData(companyData))
+      .then(companyData => {
+        setData(companyData);
+        onContactsLoaded(companyId, companyData.contacts || []);
+      })
       .catch(reason => {
         if ((reason as Error).name !== "AbortError") setError(reason instanceof Error ? reason.message : "Impossible de charger la fiche entreprise");
       })
@@ -183,7 +153,7 @@ function CompanyProfilePanel({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [companyId]);
+  }, [companyId, onContactsLoaded]);
 
   const p = data?.company?.properties || fallbackCompany.properties;
   const contacts = data?.contacts || [];
@@ -286,7 +256,7 @@ function CompanyProfilePanel({
               </section>
             ) : null}
 
-            <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} associatedContacts={contacts} />
+            <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} associatedContacts={contacts} readOnlyProspection />
 
             <section>
               <div className="flex items-center justify-between gap-2">
@@ -339,7 +309,6 @@ function CompanyProfilePanel({
 }
 
 export function ProspectionSession({ open, onOpenChange, companies, onOpenCompany }: Props) {
-  const queryClient = useQueryClient();
   const index = useProspectionStore(state => state.currentLeadIndex);
   const setIndex = useProspectionStore(state => state.setCurrentLeadIndex);
   const startGlobalSession = useProspectionStore(state => state.startSession);
@@ -349,16 +318,17 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   const [done, setDone] = useState<Set<string>>(new Set());
   const [finishOpen, setFinishOpen] = useState(false);
   const [phonePanelOpen, setPhonePanelOpen] = useState(false);
-  const [outcome, setOutcome] = useState<CallOutcome | null>(null);
-  const [reminderAt, setReminderAt] = useState(reminderPreset(1));
-  const [note, setNote] = useState("");
+  const [loadedContacts, setLoadedContacts] = useState<{ companyId: string; contacts: ContactRecord[] } | null>(null);
   const [evaluationTime, setEvaluationTime] = useState(Date.now);
+  const handleContactsLoaded = useCallback((companyId: string, contacts: ContactRecord[]) => setLoadedContacts({ companyId, contacts }), []);
 
   const activeIds = useMemo(() => {
     const now = evaluationTime;
     return companies
       .filter(company => {
         const stage = deriveCompanyStage(company, now);
+        // « RDV posé » and « Écarté » are statuses the stages below do not know.
+        if (isClosedForCalling(company, new Date(now))) return false;
         // Do not spend the first 100 session slots on locations where it is night.
         return getCompanyProspectionDecision(company, stage, now).bucket === "ACTIONABLE"
           && getSessionCallTimeForProperties(company.properties, new Date(now)).callNow;
@@ -395,7 +365,6 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
     setIndex(0);
     setDone(new Set());
     setFinishOpen(false);
-    setOutcome(null);
     setEvaluationTime(Date.now());
     startGlobalSession();
   }, [open, resetGlobalSession, setIndex, startGlobalSession]);
@@ -409,6 +378,7 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
       })
       .filter(item => {
         if (item.decision.bucket !== "ACTIONABLE") return false;
+        if (isClosedForCalling(item.company, new Date(now))) return false;
         // Match the phone and time used by the actual Allo button: a task can
         // supply a contact number different from the company switchboard.
         const number = String(item.summary?.nextTask?.sourceContactPhone || item.company.properties.phone || "").trim();
@@ -436,43 +406,12 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
     setSelectedCompanyId(open ? current?.company.id ?? null : null);
   }, [current?.company.id, open, setSelectedCompanyId]);
 
-  const workflowMutation = useMutation({
-    mutationFn: async ({
-      companyId,
-      action,
-      reminderAt,
-      reason,
-    }: {
-      companyId: string;
-      action: string;
-      reminderAt: string | null;
-      reason: string;
-    }) => {
-      const response = await fetch(`/api/companies/${companyId}/workflow`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action, reminderAt, reason }),
-      });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.error || "Impossible d’enregistrer le résultat de l’appel");
-      return payload;
-    },
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.companies.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.prospection.session(activeIds) }),
-      ]);
-    },
-  });
-  const savingOutcome = workflowMutation.isPending;
+  const saveResult = useSaveCallResult();
 
   function advanceAfterOutcome() {
     if (!current) return;
     setDone(previous => new Set(previous).add(current.company.id));
     setIndex(0);
-    setOutcome(null);
-    setNote("");
-    setReminderAt(reminderPreset(1));
   }
 
   function skip() {
@@ -485,97 +424,27 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
     setIndex((index - 1 + remaining.length) % remaining.length);
   }
 
-  function openFinish() {
-    setOutcome(null);
-    setNote("");
-    setReminderAt(reminderPreset(1));
-    setFinishOpen(true);
-  }
-
-  function chooseOutcome(value: CallOutcome) {
-    setOutcome(value);
-    if (value === "NO_ANSWER") {
-      setReminderAt(reminderPreset(1));
-      setNote("Pas de réponse");
-    } else if (value === "WRONG_CONTACT") {
-      setReminderAt(reminderPreset(1, 10));
-      setNote("Mauvais contact — rechercher un autre interlocuteur");
-    } else if (value === "NOT_INTERESTED") {
-      setNote("Pas intéressé");
-    } else {
-      setNote("");
-    }
-  }
-
-  async function saveOutcome() {
-    if (!current || !outcome || savingOutcome) return;
-
-    let action = "CONNECTED";
-    let nextReminder: string | null = null;
-    let reason = note.trim();
-
-    if (outcome === "MEETING") {
-      action = "DEMO_SCHEDULED";
-      reason ||= "RDV pris depuis la session d’appels";
-    }
-    if (outcome === "FOLLOW_UP") {
-      action = "FOLLOW_UP";
-      nextReminder = reminderAt;
-      reason ||= "À rappeler";
-    }
-    if (outcome === "NO_ANSWER") {
-      action = "ATTEMPTED_TO_CONTACT";
-      nextReminder = reminderAt || reminderPreset(1);
-      reason ||= "Pas de réponse";
-    }
-    if (outcome === "NOT_INTERESTED") {
-      action = "NOT_INTERESTED";
-      reason ||= "Pas intéressé";
-    }
-    if (outcome === "WRONG_CONTACT") {
-      action = "FOLLOW_UP";
-      nextReminder = reminderAt || reminderPreset(1, 10);
-      reason ||= "Mauvais contact — rechercher un autre interlocuteur";
-    }
-
-    if (nextReminder) {
-      const parsed = new Date(nextReminder);
-      if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
-        toast.error("Choisis une date de relance dans le futur.");
-        return;
-      }
-      nextReminder = parsed.toISOString();
-    }
-
-    try {
-      await workflowMutation.mutateAsync({
-        companyId: current.company.id,
-        action,
-        reminderAt: nextReminder,
-        reason,
-      });
-
-      const message = outcome === "MEETING"
-        ? "RDV enregistré — compte sorti de la file setter."
-        : outcome === "NOT_INTERESTED"
-          ? "Prospect clôturé — retiré de la prospection active."
-          : nextReminder
-            ? `Relance programmée le ${formatDateTime(nextReminder)}.`
-            : "Résultat d’appel enregistré.";
-      toast.success(message);
-      setFinishOpen(false);
-      advanceAfterOutcome();
-    } catch (reasonValue) {
-      toast.error(reasonValue instanceof Error ? reasonValue.message : "Impossible d’enregistrer le résultat de l’appel");
-    }
+  // One request to the status route. A refusal throws: the window stays open
+  // with what was typed, and nothing counts as saved.
+  async function saveOutcome(payload: CallResultPayload) {
+    if (!current) throw new Error("Aucun compte en cours.");
+    const saved = await saveResult.mutateAsync({ companyId: current.company.id, payload });
+    const label = CALL_RESULTS.find(item => item.value === payload.resultat)?.label ?? "";
+    // The date the route set, else the one we sent, else the one it computes by rule.
+    const rappel = typeof saved?.rappel === "string" && saved.rappel
+      ? saved.rappel
+      : payload.rappel ?? previewReminder(current.company, payload.resultat, new Date());
+    toast.success(savedMessage(label, rappel));
+    setFinishOpen(false);
+    advanceAfterOutcome();
   }
 
   const p = current?.company.properties || {};
   const task = current?.summary?.nextTask || null;
   const currentPhone = String(task?.sourceContactPhone || p.phone || "").trim();
   const currentTiming = getSessionCallTimeForProperties({ ...p, phone: currentPhone }, new Date(evaluationTime));
-  const currentReminder = p.qualification_next_action_at || p.date_de_rappel || p.notes_next_activity_date;
-  const needsReminder = outcome === "FOLLOW_UP" || outcome === "NO_ANSWER" || outcome === "WRONG_CONTACT";
+  const currentReminder = readProspection(current?.company).rappel;
+  const currentContacts = loadedContacts && loadedContacts.companyId === current?.company.id ? loadedContacts.contacts : null;
   const withalloReady = Boolean(withallo?.configured && withallo?.connected === true);
 
   return (
@@ -658,48 +527,28 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
                   )}
 
                   <div className="space-y-2 border-t border-border pt-4">
-                    <Button className="w-full" size="lg" onClick={openFinish}><CheckCircle2 size={17} /> Terminer l’appel</Button>
+                    <Button className="w-full" size="lg" onClick={() => setFinishOpen(true)}><CheckCircle2 size={17} /> Terminer l’appel</Button>
                     <div className="grid grid-cols-2 gap-2"><Button variant="outline" size="sm" onClick={previous} disabled={remaining.length <= 1}><ChevronLeft size={15} /> Précédent</Button><Button variant="outline" size="sm" onClick={skip} disabled={remaining.length <= 1}><SkipForward size={15} /> Passer pour l’instant</Button></div>
                     <p className="text-center text-[10px] leading-4 text-muted-foreground">“Passer” ne modifie aucun statut et ne crée aucune relance.</p>
                   </div>
                 </div>
               </aside>
 
-              <CompanyProfilePanel companyId={current.company.id} fallbackCompany={current.company} onOpenCompany={onOpenCompany} />
+              <CompanyProfilePanel companyId={current.company.id} fallbackCompany={current.company} onOpenCompany={onOpenCompany} onContactsLoaded={handleContactsLoaded} />
             </div>
           )}
         </DialogContent>
       </Dialog>
 
-      <Dialog open={finishOpen} onOpenChange={next => !savingOutcome && setFinishOpen(next)}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader><DialogTitle>Comment s’est terminé l’appel ?</DialogTitle><DialogDescription>Le choix ci-dessous pilote automatiquement la prochaine action et la file d’appels.</DialogDescription></DialogHeader>
-
-          <div className="grid gap-2 sm:grid-cols-2">
-            {OUTCOMES.map(item => {
-              const Icon = item.icon;
-              const active = outcome === item.value;
-              return (
-                <button key={item.value} type="button" onClick={() => chooseOutcome(item.value)} className={`flex items-start gap-3 rounded-xl border p-3 text-left transition ${active ? "border-primary bg-primary/[0.06] ring-1 ring-primary/20" : "border-border bg-card hover:bg-muted/50"}`}>
-                  <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${active ? "bg-primary text-primary-foreground" : "bg-muted text-foreground"}`}><Icon size={17} /></span>
-                  <span><span className="block text-sm font-semibold">{item.label}</span><span className="mt-0.5 block text-xs text-muted-foreground">{item.description}</span></span>
-                </button>
-              );
-            })}
-          </div>
-
-          {needsReminder ? (
-            <div className="rounded-xl border border-border bg-muted/30 p-4">
-              <div className="flex items-center justify-between gap-3"><div><div className="text-sm font-semibold">Prochaine relance</div><div className="text-xs text-muted-foreground">Le compte disparaît de la file jusqu’à cette échéance.</div></div>{outcome === "NO_ANSWER" ? <Badge variant="secondary">Auto : demain 09:00</Badge> : null}</div>
-              <div className="mt-3 flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onClick={() => setReminderAt(inTwoHours())}>+2 h</Button><Button type="button" size="sm" variant="outline" onClick={() => setReminderAt(reminderPreset(1))}>Demain 09:00</Button><Button type="button" size="sm" variant="outline" onClick={() => setReminderAt(reminderPreset(3))}>J+3 09:00</Button><Input className="min-w-[210px] flex-1" type="datetime-local" value={reminderAt} onChange={event => setReminderAt(event.target.value)} /></div>
-            </div>
-          ) : null}
-
-          {outcome ? <div><div className="mb-1.5 text-sm font-semibold">Note rapide <span className="font-normal text-muted-foreground">(facultatif)</span></div><Input value={note} onChange={event => setNote(event.target.value)} placeholder="Ex. rappeler le directeur, besoin d’intégration, budget à confirmer…" /></div> : null}
-
-          <div className="flex justify-end gap-2 pt-1"><Button variant="outline" onClick={() => setFinishOpen(false)} disabled={savingOutcome}>Annuler</Button><Button onClick={() => void saveOutcome()} disabled={!outcome || savingOutcome || (needsReminder && !reminderAt)}>{savingOutcome ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Enregistrer et compte suivant</Button></div>
-        </DialogContent>
-      </Dialog>
+      <CallResultDialog
+        open={finishOpen}
+        onOpenChange={setFinishOpen}
+        company={current?.company ?? null}
+        contacts={currentContacts}
+        calledContactId={task?.sourceContactId}
+        calledPhone={currentPhone}
+        onSave={saveOutcome}
+      />
     </>
   );
 }
