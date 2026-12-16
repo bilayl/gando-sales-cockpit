@@ -431,8 +431,8 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
     const saved = await saveResult.mutateAsync({ companyId: current.company.id, payload });
     const label = CALL_RESULTS.find(item => item.value === payload.resultat)?.label ?? "";
     // The date the route set, else the one we sent, else the one it computes by rule.
-    const rappel = typeof saved?.rappel === "string" && saved.rappel
-      ? saved.rappel
+    const rappel = typeof saved?.company?.rappel === "string" && saved.company.rappel
+      ? saved.company.rappel
       : payload.rappel ?? previewReminder(current.company, payload.resultat, new Date());
     toast.success(savedMessage(label, rappel));
     setFinishOpen(false);
