@@ -3,10 +3,8 @@
 import { useEffect, useState } from "react";
 import {
   CalendarCheck2,
-  CalendarClock,
   Check,
   CircleSlash2,
-  Clock3,
   Loader2,
   MessageSquare,
   Pencil,
@@ -41,19 +39,6 @@ type StatusMeta = {
   icon: typeof PhoneCall;
 };
 
-const COMPANY_STATUSES: StatusMeta[] = [
-  { value: "À contacter", label: "À contacter", description: "Compte à appeler ou qualifier.", icon: Search },
-  { value: "Tentative", label: "Tentative", description: "Une première tentative a déjà été faite.", icon: PhoneCall },
-  { value: "Contact établi", label: "Contact établi", description: "Un échange a eu lieu avec le prospect.", icon: MessageSquare },
-  { value: "À relancer", label: "À relancer", description: "Une nouvelle prise de contact est nécessaire.", icon: CalendarClock },
-  { value: "Ultérieur", label: "Ultérieur", description: "Reporter le compte à une date choisie.", icon: Clock3 },
-  { value: "Démo prévue", label: "Démo prévue", description: "Un rendez-vous ou une démonstration est planifié.", icon: CalendarCheck2 },
-  { value: "Opportunité", label: "Opportunité", description: "Le besoin est qualifié et le deal est ouvert.", icon: Target },
-  { value: "Gagné", label: "Gagné", description: "Le prospect est devenu client.", icon: Trophy },
-  { value: "Pas intéressé", label: "Pas intéressé", description: "Le prospect ne souhaite pas poursuivre.", icon: ThumbsDown },
-  { value: "Perdu", label: "Perdu", description: "L'opportunité est clôturée sans suite.", icon: XCircle },
-];
-
 const CONTACT_STATUSES: StatusMeta[] = [
   { value: "À prospecter", label: "À prospecter", description: "Contact à traiter pour la première fois.", icon: Search },
   { value: "En prospection", label: "En prospection", description: "La prise de contact est en cours.", icon: PhoneCall },
@@ -66,17 +51,12 @@ const CONTACT_STATUSES: StatusMeta[] = [
   { value: "Gagné", label: "Gagné", description: "Le contact a contribué à une conversion gagnée.", icon: Trophy },
 ];
 
-function statusCatalog(kind: CrmRecordKind) {
-  return kind === "company" ? COMPANY_STATUSES : CONTACT_STATUSES;
-}
-
+// The status tile of a contact. The company has its own (company-prospection-status-editor.tsx).
 export function CRMProspectionStatusEditor({
-  kind,
   value,
   disabled = false,
   onSave,
 }: {
-  kind: CrmRecordKind;
   value: string;
   options?: CrmStatusOption[];
   disabled?: boolean;
@@ -90,8 +70,7 @@ export function CRMProspectionStatusEditor({
     if (!open) setDraft(value);
   }, [open, value]);
 
-  // Only the canonical statuses for the current record type are selectable.
-  const statuses = statusCatalog(kind);
+  const statuses = CONTACT_STATUSES;
 
   const currentLabel = statuses.find(item => item.value === value)?.label || value || "À qualifier";
 
@@ -143,7 +122,7 @@ export function CRMProspectionStatusEditor({
           <DialogHeader>
             <DialogTitle>Modifier le statut de prospection</DialogTitle>
             <DialogDescription>
-              Choisissez le statut à appliquer à {kind === "company" ? "cette entreprise" : "ce contact"}. La modification sera synchronisée avec HubSpot.
+              Choisissez le statut à appliquer à ce contact. La modification sera synchronisée avec HubSpot.
             </DialogDescription>
           </DialogHeader>
 

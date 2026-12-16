@@ -254,7 +254,7 @@ function CompanyProfilePanel({
               </section>
             ) : null}
 
-            <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} associatedContacts={contacts} readOnlyProspection />
+            <QualificationProperties kind="company" properties={p} fallbackProperties={referenceContact} readOnlyProspection />
 
             <section>
               <div className="flex items-center justify-between gap-2">

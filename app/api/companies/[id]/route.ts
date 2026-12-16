@@ -6,7 +6,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 const BASE_COMPANY_DETAIL_PROPERTIES = [
   "name","domain","phone","website","address","address2","city","state","country","industry","description","hubspot_owner_id","num_associated_contacts",
   "num_associated_deals","hs_last_sales_activity_timestamp","hs_object_source_label","createdate","hs_lead_status","lifecyclestage",
-  "statut_de_lappel","date_de_rappel","zip","hs_country_code","taille_flotte","solution_paiement_reservation",
+  "statut_de_lappel","date_de_rappel","zip","hs_country_code","taille_flotte","solution_paiement_reservation","motif_ecart","nb_tentatives",
 ];
 
 const CONTACT_PROFILE_PROPERTIES = [

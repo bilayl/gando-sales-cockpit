@@ -127,7 +127,7 @@ export function checkCallResultForm(
   return { ok: true, payload };
 }
 
-function fieldOfRule(code: ProspectionRuleError["code"]): CallResultField | null {
+export function fieldOfRule(code: ProspectionRuleError["code"]): CallResultField | null {
   if (code === "RAPPEL_MANQUANT" || code === "RAPPEL_INVALIDE" || code === "RAPPEL_PASSE") return "rappel";
   if (code === "MOTIF_MANQUANT" || code === "MOTIF_INVALIDE") return "motif";
   return null;
