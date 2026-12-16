@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Building2, ListFilter, Loader2, MapPin, RefreshCw, Search, SquareKanban, Table2 } from "lucide-react";
+import { Building2, ListFilter, Loader2, MapPin, RefreshCw, Search } from "lucide-react";
 import { CompanyMultiFilter } from "@/components/company-multi-filter";
 import { NewCompanyDialog } from "@/components/new-company-dialog";
 import { CompanyProspectionBoard, COMPANY_PIPELINE, deriveCompanyStage, type CompanyStage } from "@/components/company-prospection-board";
@@ -50,6 +50,10 @@ function companySuggestion(stage: CompanyStage, decision: ReturnType<typeof getC
   return "Effectuer le prochain appel";
 }
 
+// GAN-2005 : la bascule Base / Pipeline est masquée. Le tableau s'affiche toujours, même si l'adresse
+// contient ?view=board. Le kanban n'est plus rendu ; son code est supprimé dans l'epic GAN-1998.
+const PIPELINE_VIEW_ENABLED = false;
+
 export function CompanyFirstProspectionView() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -60,11 +64,11 @@ export function CompanyFirstProspectionView() {
     setSegmentId,
     workFilter,
     setWorkFilter,
-    view,
-    setView,
+    view: requestedView,
     filters,
     setFilters,
   } = useCompanyProspectionParams();
+  const view = PIPELINE_VIEW_ENABLED ? requestedView : "table";
 
   const [segmentPreferences, setSegmentPreferences] = useState<ProspectionSegmentPreferences>({});
   const [newCompanyOpen, setNewCompanyOpen] = useState(false);
@@ -257,15 +261,6 @@ export function CompanyFirstProspectionView() {
         />
 
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/45 px-3 py-2.5 sm:px-4">
-          <div className="flex items-center gap-0.5 rounded-lg bg-muted/45 p-0.5">
-            <Button variant={view === "table" ? "secondary" : "ghost"} size="sm" className="h-7 gap-1.5 shadow-none" onClick={() => void setView("table")}>
-              <Table2 size={14} /> Base
-            </Button>
-            <Button variant={view === "board" ? "secondary" : "ghost"} size="sm" className="h-7 gap-1.5 shadow-none" onClick={() => void setView("board")}>
-              <SquareKanban size={14} /> Pipeline
-            </Button>
-          </div>
-
           <CompanyMultiFilter companies={companies} owners={owners} value={filters} onChange={value => void setFilters(value)} />
           <div className="relative min-w-[180px] flex-1 sm:max-w-64">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
