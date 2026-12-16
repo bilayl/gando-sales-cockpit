@@ -5,8 +5,13 @@ import type { CallResultPayload } from "@/lib/crm/call-result-form";
 import type { ProspectionEditPayload } from "@/lib/crm/prospection-edit-form";
 import { queryKeys } from "@/lib/query/query-keys";
 
-// What the route sends back. Only `rappel` (the callback date it set) is read.
-export type SavedCallResult = { rappel?: string | null };
+// What POST /api/companies/{id}/status sends back: the company as it is now
+// (read from HubSpot, rules applied) and the note it wrote. Only the callback
+// date is read here.
+export type SavedCallResult = {
+  company?: { statut?: string; rappel?: string | null; motif?: string | null; tentatives?: number };
+  note?: { id: string } | null;
+};
 
 // One request to POST /api/companies/{id}/status. A call result sends
 // { resultat, … }, an edit of the status from the company page sends { statut, … }.
