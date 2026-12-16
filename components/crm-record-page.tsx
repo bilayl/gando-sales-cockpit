@@ -39,6 +39,7 @@ import { ProfileSourcingButton } from "@/components/profile-sourcing-button";
 import { AllCRMProperties, NewCRMNoteButton } from "@/components/crm-record-tools";
 import { QualificationProperties } from "@/components/qualification-properties";
 import { buildCallObjectionCoach } from "@/lib/call-objection-coach";
+import { readProspection } from "@/lib/crm/prospection";
 import { formatDate, initials } from "@/lib/utils";
 
 type Kind = "contact" | "company";
@@ -181,6 +182,13 @@ function MeetingCard({ meeting }: { meeting: any }) {
   );
 }
 
+// A deal HubSpot flags as won, or sitting in the default « closedwon » stage.
+function isWonDealRecord(deal: any) {
+  const p = deal?.properties ?? {};
+  return ["true", "1"].includes(String(p.hs_is_closed_won ?? "").trim().toLowerCase())
+    || String(p.dealstage ?? "").trim().toLowerCase() === "closedwon";
+}
+
 function activityTimestamp(item: { kind: string; record: any }) {
   const p = item.record?.properties || {};
   if (item.kind === "meeting") return item.record?.derived?.startAt || p.hs_meeting_start_time || p.hs_timestamp || "";
@@ -218,6 +226,13 @@ export function CRMRecordPage({ kind, recordId }: Props) {
   }, [kind, recordId]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // A status saved from the tile: the header and the highlights follow without reloading the page.
+  const onProspectionSaved = useCallback((changed: Record<string, string | null | undefined>) => {
+    setData((current: any) => current?.company
+      ? { ...current, company: { ...current.company, properties: { ...current.company.properties, ...changed } } }
+      : current);
+  }, []);
 
   const record = kind === "company" ? data?.company : data?.contact;
   const p = record?.properties || {};
@@ -260,7 +275,13 @@ export function CRMRecordPage({ kind, recordId }: Props) {
   }, [data]);
 
   const nextAction = p.date_prochaine_relance || p.date_recyclage || p.date_de_rappel || p.qualification_next_action_at;
-  const lifecycle = p.lifecyclestage === "customer" ? "Client" : p.statut_prospection || p.qualification_status || p.hs_lead_status || "À qualifier";
+  // A company reads its status like the call queue does (6 statuses, old values translated). A contact keeps its own.
+  const hasWonDeal = kind === "company" && (data?.deals || []).some(isWonDealRecord);
+  const companyProspection = kind === "company" ? readProspection({ properties: p }, { hasWonDeal }) : null;
+  const lifecycle = companyProspection
+    ? companyProspection.client ? "Client" : companyProspection.statut
+    : p.lifecyclestage === "customer" ? "Client" : p.statut_prospection || p.qualification_status || p.hs_lead_status || "À qualifier";
+  const prospectionLabel = companyProspection ? `${companyProspection.statut}${companyProspection.client ? " · Client" : ""}` : lifecycle;
   const location = [p.zip || p.postal_code, p.city, p.state, p.country || p.hs_country_region_code].filter(Boolean).join(" · ");
 
   const tabs: Array<{ value: WorkspaceTab; label: string; icon: React.ComponentType<{ size?: number }>; count?: number }> = [
@@ -339,7 +360,7 @@ export function CRMRecordPage({ kind, recordId }: Props) {
               </div>
 
               <div className="mt-5 border-t border-border pt-4">
-                <QualificationProperties kind={kind} properties={{ ...p, __hubspot_id: p.__hubspot_id || recordId }} fallbackProperties={kind === "company" ? (data?.contacts?.[0]?.properties || {}) : {}} associatedContacts={kind === "company" ? (data?.contacts || []) : []} />
+                <QualificationProperties kind={kind} properties={{ ...p, __hubspot_id: p.__hubspot_id || recordId }} fallbackProperties={kind === "company" ? (data?.contacts?.[0]?.properties || {}) : {}} hasWonDeal={hasWonDeal} onProspectionSaved={onProspectionSaved} />
               </div>
 
               <div className="mt-5 border-t border-border pt-4">
@@ -376,7 +397,7 @@ export function CRMRecordPage({ kind, recordId }: Props) {
                   <section>
                     <div className="mb-3 flex items-center justify-between"><div className="text-[13px] font-semibold">Highlights</div><div className="text-[11px] text-muted-foreground">Synchronisé avec HubSpot + Allo</div></div>
                     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                      <div className="rounded-xl border border-border p-4"><div className="text-[11px] text-muted-foreground">Statut de prospection</div><div className="mt-3 text-[16px] font-semibold">{lifecycle}</div></div>
+                      <div className="rounded-xl border border-border p-4"><div className="text-[11px] text-muted-foreground">Statut de prospection</div><div className="mt-3 text-[16px] font-semibold">{prospectionLabel}</div></div>
                       <div className="rounded-xl border border-border p-4"><div className="text-[11px] text-muted-foreground">Prochaine action</div><div className="mt-3 text-[16px] font-semibold">{nextAction ? formatDateTime(nextAction) : "Aucune planifiée"}</div><div className="mt-1 text-[10px] text-muted-foreground">Relance / tâche commerciale</div></div>
                       <div className="rounded-xl border border-border p-4"><div className="text-[11px] text-muted-foreground">Contexte d’appel</div><div className="mt-3 flex items-center gap-2 text-[16px] font-semibold"><span className={`h-2 w-2 rounded-full ${warm ? "bg-amber-500" : "bg-sky-500"}`} />{warm ? "Warm call" : "Cold call"}</div><div className="mt-1 text-[10px] text-muted-foreground">{coach.transcriptCalls} transcription(s) · {coach.notesAnalyzed} note(s)</div></div>
                       <div className="rounded-xl border border-border p-4"><div className="text-[11px] text-muted-foreground">Activité CRM</div><div className="mt-3 text-[16px] font-semibold">{timeline.length} activité{timeline.length > 1 ? "s" : ""}</div><div className="mt-1 text-[10px] text-muted-foreground">{counts.calls || 0} appels · {counts.notes || 0} notes · {counts.tasks || 0} tâches</div></div>

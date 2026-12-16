@@ -6,7 +6,7 @@ import { requireCockpitAccess } from "@/lib/cockpit-access";
 const COMPANY_PROPERTIES = [
   "name","domain","phone","website","city","state","country","industry","description","hubspot_owner_id",
   "num_associated_contacts","num_associated_deals","hs_last_sales_activity_timestamp","hs_object_source_label","createdate",
-  "hs_lead_status","lifecyclestage","statut_de_lappel","date_de_rappel","statut_prospection","zip",
+  "hs_lead_status","lifecyclestage","statut_de_lappel","date_de_rappel","statut_prospection","zip","motif_ecart","nb_tentatives",
   "ce_quil_apprecie_chez_gando","objections__retours","campagne_dacquisition","suite","taille_flotte","solution_paiement_reservation",
 ];
 const CONTACT_PROPERTIES = [
@@ -21,7 +21,7 @@ const CALL_PROPERTIES = [
 ];
 const MEETING_PROPERTIES = ["hs_meeting_title","hs_meeting_start_time","hs_meeting_end_time","hs_meeting_location","hs_meeting_outcome","hs_internal_meeting_notes","hs_timestamp","hubspot_owner_id"];
 const TASK_PROPERTIES = ["hs_task_subject","hs_task_body","hs_task_status","hs_task_priority","hs_task_type","hs_timestamp","hubspot_owner_id"];
-const DEAL_PROPERTIES = ["dealname","amount","pipeline","dealstage","closedate","createdate","hubspot_owner_id"];
+const DEAL_PROPERTIES = ["dealname","amount","pipeline","dealstage","closedate","createdate","hubspot_owner_id","hs_is_closed_won"];
 
 function associationIds(record: any, key: string): string[] {
   return (record?.associations?.[key]?.results || []).map((item: any) => String(item.id));

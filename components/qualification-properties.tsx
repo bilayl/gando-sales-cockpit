@@ -4,26 +4,30 @@ import { useEffect, useMemo, useState } from "react";
 import { Briefcase, Check, FileText, Globe, Loader2, MapPin, Pencil, SlidersHorizontal, Target, X } from "lucide-react";
 import { toast } from "sonner";
 import { CompanyLaterFollowupDialog, type LaterFollowupPayload } from "@/components/company-later-followup-dialog";
+import { CompanyProspectionStatusEditor } from "@/components/company-prospection-status-editor";
 import { CRMProspectionStatusEditor } from "@/components/crm-prospection-status-editor";
 import { Badge } from "@/components/ui/badge";
+import { useSaveProspectionStatus } from "@/hooks/use-save-call-result";
 import { readProspection } from "@/lib/crm/prospection";
+import type { ProspectionEditPayload } from "@/lib/crm/prospection-edit-form";
 
 type CRMProperties = Record<string, string | null | undefined>;
 type Kind = "contact" | "company";
-type FieldType = "text" | "number" | "select" | "multi" | "company-status";
+type FieldType = "text" | "number" | "select" | "multi";
 type Option = { value: string; label: string };
 
-const COMPANY_STATUS_OPTIONS: Option[] = ["À contacter", "Tentative", "Contact établi", "À relancer", "Ultérieur", "Démo prévue", "Opportunité", "Gagné", "Pas intéressé", "Perdu"].map(value => ({ value, label: value }));
 const CONTACT_STATUS_OPTIONS: Option[] = ["À prospecter", "En prospection", "Conversation", "RDV booké", "À recycler", "Non qualifié", "Pas intéressé", "Perdu", "Gagné"].map(value => ({ value, label: value }));
 
 type Props = {
   kind: Kind;
   properties: CRMProperties;
   fallbackProperties?: CRMProperties;
-  associatedContacts?: Array<{ id: string | number; properties: CRMProperties }>;
-  // The status tile only shows the status (no editor) and the « Contact associé à
-  // synchroniser » block is hidden: the status changes at the end of a call.
+  // The status tile only shows the status (no editor): the status changes at the end of a call.
   readOnlyProspection?: boolean;
+  // The company has a won deal (deals are not on the company record): it is a customer.
+  hasWonDeal?: boolean;
+  // Called with the properties the status save changed, so the page around can follow.
+  onProspectionSaved?: (changed: CRMProperties) => void;
 };
 
 type PropertyDefinition = {
@@ -75,49 +79,8 @@ function splitMulti(value?: string | null) {
   return (value || "").split(";").map(item => item.trim()).filter(Boolean);
 }
 
-function companyProspectionLabel(p: CRMProperties) {
-  if (p.statut_prospection === "À travailler") return "À contacter";
-  if (p.statut_prospection) return String(p.statut_prospection);
-  if ((p.lifecyclestage || "").toLowerCase() === "customer") return "Gagné";
-  if (p.hs_lead_status === "UNQUALIFIED") return "Perdu";
-  if (p.hs_lead_status === "OPEN_DEAL") return "Opportunité";
-  if (p.hs_lead_status === "BAD_TIMING") return p.statut_de_lappel === "a_une_date_ulterieure" ? "Ultérieur" : "À relancer";
-  if (p.hs_lead_status === "CONNECTED") return "Contact établi";
-  if (p.hs_lead_status === "ATTEMPTED_TO_CONTACT") return "Tentative";
-  return "À contacter";
-}
-
-function companyStatusProperties(value: string) {
-  const map: Record<string, Record<string, string>> = {
-    "À travailler": { statut_prospection: "À contacter", hs_lead_status: "OPEN", lifecyclestage: "" },
-    "À contacter": { statut_prospection: value, hs_lead_status: "OPEN", lifecyclestage: "" },
-    "Tentative": { statut_prospection: value, hs_lead_status: "ATTEMPTED_TO_CONTACT", lifecyclestage: "" },
-    "Contact établi": { statut_prospection: value, hs_lead_status: "CONNECTED", lifecyclestage: "" },
-    "À relancer": { statut_prospection: value, hs_lead_status: "BAD_TIMING", lifecyclestage: "" },
-    "Ultérieur": { statut_prospection: value, hs_lead_status: "BAD_TIMING", lifecyclestage: "" },
-    "Démo prévue": { statut_prospection: value, hs_lead_status: "CONNECTED", lifecyclestage: "" },
-    "Opportunité": { statut_prospection: value, hs_lead_status: "OPEN_DEAL", lifecyclestage: "opportunity" },
-    "Gagné": { statut_prospection: value, hs_lead_status: "OPEN_DEAL", lifecyclestage: "customer" },
-    "Perdu": { statut_prospection: value, hs_lead_status: "UNQUALIFIED", lifecyclestage: "" },
-  };
-  return map[value] || { statut_prospection: value };
-}
-
-const COMPANY_STATUS_ACTION: Record<string, string> = {
-  "À contacter": "OPEN",
-  "Tentative": "ATTEMPTED_TO_CONTACT",
-  "Contact établi": "CONNECTED",
-  "À relancer": "FOLLOW_UP",
-  "Ultérieur": "LATER",
-  "Démo prévue": "DEMO_SCHEDULED",
-  "Opportunité": "OPEN_DEAL",
-  "Gagné": "WON",
-  "Pas intéressé": "NOT_INTERESTED",
-  "Perdu": "LOST",
-};
-
 function resolveType(kind: Kind, spec: FieldSpec, definition?: PropertyDefinition): FieldType {
-  if (spec.key === "prospection") return kind === "company" ? "company-status" : "select";
+  if (spec.key === "prospection") return "select";
   if (definition?.fieldType === "checkbox") return "multi";
   if (["select", "radio"].includes(definition?.fieldType || "")) return "select";
   if (definition?.type === "number" || definition?.fieldType === "number") return "number";
@@ -125,7 +88,7 @@ function resolveType(kind: Kind, spec: FieldSpec, definition?: PropertyDefinitio
 }
 
 function valueFor(spec: FieldSpec, kind: Kind, self: CRMProperties, fallback: CRMProperties) {
-  if (kind === "company" && spec.key === "prospection") return companyProspectionLabel(self);
+  if (kind === "company" && spec.key === "prospection") return readProspection({ properties: self }).statut;
   const direct = self[spec.property];
   if (direct !== undefined && direct !== null && String(direct).trim() !== "") return String(direct);
   if (kind === "company") return String(fallback[spec.fallbackProperty || spec.property] || "");
@@ -157,12 +120,8 @@ function EditablePropertyCard({
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const metadataOptions = definition?.options || [];
-  const fallbackOptions = spec.key === "prospection" ? (type === "company-status" ? COMPANY_STATUS_OPTIONS : CONTACT_STATUS_OPTIONS) : [];
-  const rawOptions = metadataOptions.length ? metadataOptions : fallbackOptions;
-  const baseOptions = rawOptions.filter(option => type !== "company-status" || option.value !== "À travailler");
-  const options = type === "company-status" && !baseOptions.some(option => option.value === "Démo prévue")
-    ? [...baseOptions.slice(0, 5), { value: "Démo prévue", label: "Démo prévue" }, ...baseOptions.slice(5)]
-    : baseOptions;
+  const fallbackOptions = spec.key === "prospection" ? CONTACT_STATUS_OPTIONS : [];
+  const options = metadataOptions.length ? metadataOptions : fallbackOptions;
   const multiValues = useMemo(() => new Set(splitMulti(draft)), [draft]);
   const Icon = spec.icon;
   const label = definition?.label || spec.fallbackLabel;
@@ -227,7 +186,7 @@ function EditablePropertyCard({
                 );
               })}
             </div>
-          ) : type === "select" || type === "company-status" ? (
+          ) : type === "select" ? (
             <select value={draft} onChange={event => setDraft(event.target.value)} className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm text-foreground outline-none focus:border-primary/55 focus:ring-2 focus:ring-ring/15">
               <option value="">—</option>
               {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -264,7 +223,7 @@ function ReadOnlyStatusTile({ label }: { label: string }) {
   );
 }
 
-export function QualificationProperties({ kind, properties, fallbackProperties = {}, associatedContacts = [], readOnlyProspection = false }: Props) {
+export function QualificationProperties({ kind, properties, fallbackProperties = {}, readOnlyProspection = false, hasWonDeal = false, onProspectionSaved }: Props) {
   const [self, setSelf] = useState<CRMProperties>(properties);
   const [fallback, setFallback] = useState<CRMProperties>(fallbackProperties);
   const [definitions, setDefinitions] = useState<Record<string, PropertyDefinition>>({});
@@ -273,10 +232,7 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
   const [laterOpen, setLaterOpen] = useState(false);
   const [laterSaving, setLaterSaving] = useState(false);
   const [pendingFollowupStatus, setPendingFollowupStatus] = useState("");
-  const [selectedContactId, setSelectedContactId] = useState("");
-  const contactId = associatedContacts.length === 1 ? String(associatedContacts[0].id) : associatedContacts.some(contact => String(contact.id) === selectedContactId) ? selectedContactId : "";
-  const recordId = properties.__hubspot_id || properties.hs_object_id || "";
-  useEffect(() => setSelectedContactId(""), [recordId]);
+  const saveStatus = useSaveProspectionStatus();
 
   useEffect(() => setSelf(properties), [properties]);
   useEffect(() => setFallback(fallbackProperties), [fallbackProperties]);
@@ -301,47 +257,27 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
   const specs = useMemo(() => fieldSpecs(kind), [kind]);
   const selfId = self.__hubspot_id || self.hs_object_id || "";
 
+  // The status of a company goes through the status route, never through the properties.
+  async function saveCompanyStatus(payload: ProspectionEditPayload) {
+    if (!selfId) throw new Error("Identifiant HubSpot introuvable.");
+    await saveStatus.mutateAsync({ companyId: String(selfId), payload });
+    // What the status now says. The attempts are the route's business: left as they are.
+    const changed: CRMProperties = {
+      statut_prospection: payload.statut,
+      date_de_rappel: payload.rappel ?? "",
+      motif_ecart: payload.statut === "Écarté" ? payload.motif ?? "" : "",
+    };
+    setSelf(current => ({ ...current, ...changed }));
+    onProspectionSaved?.(changed);
+    toast.success("Statut prospection mis à jour dans HubSpot.");
+  }
+
   async function saveField(spec: FieldSpec, value: string) {
     if (!selfId) throw new Error("Identifiant HubSpot introuvable.");
 
-    if (spec.key === "prospection") {
-      const needsFollowupDate = kind === "company"
-        ? value === "À relancer" || value === "Ultérieur"
-        : value === "À recycler";
-
-      if (needsFollowupDate) {
-        setPendingFollowupStatus(value);
-        setLaterOpen(true);
-        return;
-      }
-    }
-
-    if (kind === "company" && spec.key === "prospection") {
-
-      const action = COMPANY_STATUS_ACTION[value];
-      if (!action) throw new Error("Statut entreprise non reconnu.");
-
-      const response = await fetch(`/api/companies/${selfId}/workflow`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          action,
-          contactId,
-          reason: "Statut modifié depuis la fiche CRM",
-          createTask: false,
-          createNote: false,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || "HubSpot a rejeté la modification");
-
-      const updated = data.company?.properties || {};
-      setSelf(current => ({
-        ...current,
-        ...companyStatusProperties(value),
-        ...updated,
-      }));
-      toast.success("Statut prospection mis à jour dans HubSpot.");
+    if (kind === "contact" && spec.key === "prospection" && value === "À recycler") {
+      setPendingFollowupStatus(value);
+      setLaterOpen(true);
       return;
     }
 
@@ -363,112 +299,78 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
     setLaterSaving(true);
 
     try {
-      if (kind === "company") {
-        const action = COMPANY_STATUS_ACTION[pendingFollowupStatus];
-        if (!action) throw new Error("Statut de relance entreprise non reconnu.");
+      const contactName = [self.firstname, self.lastname].filter(Boolean).join(" ")
+        || String(self.email || self.company || "Contact");
+      const patchProperties: Record<string, string> = {
+        statut_prospection: pendingFollowupStatus,
+        date_prochaine_relance: payload.reminderAt,
+      };
+      if (pendingFollowupStatus === "À recycler") {
+        patchProperties.date_recyclage = payload.reminderAt;
+      }
 
-        const response = await fetch(`/api/companies/${selfId}/workflow`, {
+      const response = await fetch(`/api/contacts/${selfId}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ properties: patchProperties }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Impossible de planifier la relance contact");
+
+      const warnings: string[] = [];
+
+      if (payload.createTask) {
+        const taskResponse = await fetch(`/api/contacts/${selfId}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            action,
-            contactId,
-            reminderAt: payload.reminderAt,
-            reason: payload.note,
-            createTask: payload.createTask,
-            createCalendarEvent: payload.createCalendarEvent,
-            createNote: Boolean(payload.note),
+            type: "task",
+            properties: {
+              hs_task_subject: `Rappeler — ${contactName}`,
+              hs_task_body: payload.note
+                ? `Rappel planifié depuis Gando Sales Cockpit. Contexte : ${payload.note}`
+                : "Rappel planifié depuis Gando Sales Cockpit.",
+              hs_timestamp: payload.reminderAt,
+              hs_task_status: "NOT_STARTED",
+              hs_task_priority: "HIGH",
+              hs_task_type: "CALL",
+              ...(self.hubspot_owner_id ? { hubspot_owner_id: String(self.hubspot_owner_id) } : {}),
+            },
           }),
         });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || "Impossible de planifier la relance");
-
-        const updated = data.company?.properties || {};
-        setSelf(current => ({
-          ...current,
-          ...companyStatusProperties(pendingFollowupStatus),
-          ...updated,
-        }));
-
-        if (payload.createCalendarEvent && data.calendar?.created === false && data.calendar?.error) {
-          toast.warning(`Relance enregistrée, mais calendrier non ajouté : ${data.calendar.error}`);
-        } else {
-          toast.success("Relance, tâche et calendrier mis à jour.");
+        if (!taskResponse.ok) {
+          const taskData = await taskResponse.json().catch(() => ({}));
+          warnings.push(taskData.error || "tâche HubSpot non créée");
         }
-      } else {
-        const contactName = [self.firstname, self.lastname].filter(Boolean).join(" ")
-          || String(self.email || self.company || "Contact");
-        const patchProperties: Record<string, string> = {
-          statut_prospection: pendingFollowupStatus,
-          date_prochaine_relance: payload.reminderAt,
-        };
-        if (pendingFollowupStatus === "À recycler") {
-          patchProperties.date_recyclage = payload.reminderAt;
-        }
+      }
 
-        const response = await fetch(`/api/contacts/${selfId}`, {
-          method: "PATCH",
+      if (payload.createCalendarEvent) {
+        const calendarResponse = await fetch("/api/calendar/events", {
+          method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ properties: patchProperties }),
+          body: JSON.stringify({
+            summary: `Rappeler — ${contactName}`,
+            description: [
+              "Relance créée depuis Gando Sales Cockpit.",
+              self.company ? `Entreprise : ${self.company}` : "",
+              payload.note ? `Contexte : ${payload.note}` : "",
+              `Contact HubSpot : ${selfId}`,
+            ].filter(Boolean).join("\n"),
+            start: payload.reminderAt,
+            durationMinutes: 30,
+          }),
         });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(data.error || "Impossible de planifier la relance contact");
-
-        const warnings: string[] = [];
-
-        if (payload.createTask) {
-          const taskResponse = await fetch(`/api/contacts/${selfId}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              type: "task",
-              properties: {
-                hs_task_subject: `Rappeler — ${contactName}`,
-                hs_task_body: payload.note
-                  ? `Rappel planifié depuis Gando Sales Cockpit. Contexte : ${payload.note}`
-                  : "Rappel planifié depuis Gando Sales Cockpit.",
-                hs_timestamp: payload.reminderAt,
-                hs_task_status: "NOT_STARTED",
-                hs_task_priority: "HIGH",
-                hs_task_type: "CALL",
-                ...(self.hubspot_owner_id ? { hubspot_owner_id: String(self.hubspot_owner_id) } : {}),
-              },
-            }),
-          });
-          if (!taskResponse.ok) {
-            const taskData = await taskResponse.json().catch(() => ({}));
-            warnings.push(taskData.error || "tâche HubSpot non créée");
-          }
+        if (!calendarResponse.ok) {
+          const calendarData = await calendarResponse.json().catch(() => ({}));
+          warnings.push(calendarData.error || "événement calendrier non créé");
         }
+      }
 
-        if (payload.createCalendarEvent) {
-          const calendarResponse = await fetch("/api/calendar/events", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              summary: `Rappeler — ${contactName}`,
-              description: [
-                "Relance créée depuis Gando Sales Cockpit.",
-                self.company ? `Entreprise : ${self.company}` : "",
-                payload.note ? `Contexte : ${payload.note}` : "",
-                `Contact HubSpot : ${selfId}`,
-              ].filter(Boolean).join("\n"),
-              start: payload.reminderAt,
-              durationMinutes: 30,
-            }),
-          });
-          if (!calendarResponse.ok) {
-            const calendarData = await calendarResponse.json().catch(() => ({}));
-            warnings.push(calendarData.error || "événement calendrier non créé");
-          }
-        }
-
-        setSelf(current => ({ ...current, ...patchProperties, ...(data.properties ?? {}) }));
-        if (warnings.length) {
-          toast.warning(`Relance enregistrée. ${warnings.join(" · ")}`);
-        } else {
-          toast.success("Relance, tâche et calendrier mis à jour.");
-        }
+      setSelf(current => ({ ...current, ...patchProperties, ...(data.properties ?? {}) }));
+      if (warnings.length) {
+        toast.warning(`Relance enregistrée. ${warnings.join(" · ")}`);
+      } else {
+        toast.success("Relance, tâche et calendrier mis à jour.");
       }
 
       setLaterOpen(false);
@@ -495,16 +397,6 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
             : "HubSpot est la source de vérité. Le nom et le statut sont modifiables directement ici et synchronisés avec la fiche Entreprise."}
         </p>
       ) : null}
-      {kind === "company" && !readOnlyProspection && associatedContacts.length > 0 ? (
-        <div className="mt-2 space-y-1">
-          <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`prospection-contact-${selfId}`}>Contact associé à synchroniser</label>
-          <select id={`prospection-contact-${selfId}`} value={contactId} onChange={event => setSelectedContactId(event.target.value)} disabled={associatedContacts.length === 1} className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm">
-            {associatedContacts.length > 1 ? <option value="">Entreprise uniquement</option> : null}
-            {associatedContacts.map(contact => <option key={String(contact.id)} value={String(contact.id)}>{[contact.properties.firstname, contact.properties.lastname].filter(Boolean).join(" ") || contact.properties.email || contact.properties.phone || `Contact ${contact.id}`}</option>)}
-          </select>
-          <p className="text-[10px] text-muted-foreground">Seul le contact choisi est mis à jour. Les autres conservent leur historique.</p>
-        </div>
-      ) : null}
       {metadataError ? <p className="mt-2 rounded-md border border-amber-400/25 bg-amber-400/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-300">{metadataError}</p> : null}
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {specs.map(spec => {
@@ -515,7 +407,19 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
             return (
               <ReadOnlyStatusTile
                 key={spec.key}
-                label={kind === "company" ? readProspection({ properties: self }).statut : currentValue}
+                label={kind === "company" ? readProspection({ properties: self }, { hasWonDeal }).statut : currentValue}
+              />
+            );
+          }
+
+          if (spec.key === "prospection" && kind === "company") {
+            return (
+              <CompanyProspectionStatusEditor
+                key={spec.key}
+                properties={self}
+                hasWonDeal={hasWonDeal}
+                disabled={!selfId}
+                onSave={saveCompanyStatus}
               />
             );
           }
@@ -524,7 +428,6 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
             return (
               <CRMProspectionStatusEditor
                 key={spec.key}
-                kind={kind}
                 value={currentValue}
                 disabled={!selfId}
                 onSave={value => saveField(spec, value)}
@@ -548,17 +451,10 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
 
       <CompanyLaterFollowupDialog
         open={laterOpen}
-        companyName={kind === "company" ? String(self.name || self.domain || "Cette entreprise") : undefined}
-        subjectLabel={kind === "company"
-          ? String(self.name || self.domain || "Cette entreprise")
-          : [self.firstname, self.lastname].filter(Boolean).join(" ") || String(self.email || self.company || "Ce contact")}
-        title={pendingFollowupStatus === "Ultérieur" || pendingFollowupStatus === "À recycler"
-          ? "Planifier une relance ultérieure"
-          : "Planifier la relance"}
-        description={pendingFollowupStatus === "Ultérieur" || pendingFollowupStatus === "À recycler"
-          ? "Choisis la date de reprise. La relance apparaîtra dans le Cockpit et peut créer une tâche HubSpot ainsi qu’un événement dans sales@gando.app."
-          : "Choisis la date de rappel. La relance apparaîtra dans le Cockpit et peut créer une tâche HubSpot ainsi qu’un événement dans sales@gando.app."}
-        presetMode={pendingFollowupStatus === "Ultérieur" || pendingFollowupStatus === "À recycler" ? "long" : "short"}
+        subjectLabel={[self.firstname, self.lastname].filter(Boolean).join(" ") || String(self.email || self.company || "Ce contact")}
+        title="Planifier une relance ultérieure"
+        description="Choisis la date de reprise. La relance apparaîtra dans le Cockpit et peut créer une tâche HubSpot ainsi qu’un événement dans sales@gando.app."
+        presetMode="long"
         saving={laterSaving}
         onOpenChange={open => {
           setLaterOpen(open);
