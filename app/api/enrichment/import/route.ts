@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { hubspotJson } from "@/lib/hubspot";
+import { PROSPECTION_STATUSES } from "@/lib/crm/prospection";
 import { ensureCompanyQualificationProperties } from "@/lib/hubspot/qualification-schema";
 import { findSourcingDuplicate, listHubSpotCompaniesForSourcing, type SourcingProspect } from "@/lib/enrichment-dedup";
 
@@ -43,7 +44,8 @@ export async function POST(request: NextRequest) {
         name: prospect.companyName.trim(),
         hs_lead_status: "NEW",
       };
-      if (schema.available.includes("statut_prospection")) properties.statut_prospection = "À travailler";
+      // First of the 6 statuses: « À contacter ».
+      if (schema.available.includes("statut_prospection")) properties.statut_prospection = PROSPECTION_STATUSES[0];
       if (prospect.domain) properties.domain = prospect.domain;
       if (prospect.website) properties.website = prospect.website;
       if (prospect.phone) properties.phone = prospect.phone;

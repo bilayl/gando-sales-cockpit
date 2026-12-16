@@ -26,39 +26,6 @@ const ACTIVITY_TYPES: Record<string, { path: string; associationTypeId: number; 
   meeting: { path: "meetings", associationTypeId: 200, allowed: ["hs_meeting_title","hs_meeting_start_time","hs_meeting_end_time","hs_meeting_location","hs_meeting_outcome","hs_timestamp","hubspot_owner_id"], type: "meeting" },
 };
 
-const PROSPECTION_KEYS = new Set(["statut_prospection", "resultat_prospection", "statut_de_lappel", "date_prochaine_relance", "date_recyclage"]);
-
-const COMPANY_STATUS_SCORE: Record<string, number> = {
-  "À contacter": 30,
-  "Tentative": 45,
-  "Contact établi": 70,
-  "À relancer": 80,
-  "Ultérieur": 60,
-  "Démo prévue": 85,
-  "Opportunité": 90,
-  "Gagné": 100,
-  "Pas intéressé": 10,
-  "Perdu": 5,
-};
-
-const COMPANY_CALL_STATUS: Record<string, string> = {
-  "Intéressé": "interesse",
-  "Intéressé mais": "interesse_mais",
-  "A une date ultérieure": "a_une_date_ulterieure",
-  "À une date ultérieure": "a_une_date_ulterieure",
-  "A Rappeler": "a_rappeler",
-  "À rappeler": "a_rappeler",
-  "pas intéressé": "pas_interesse",
-  "Pas intéressé": "pas_interesse",
-  "Occupé": "occupe",
-  "NRP": "nrp",
-  "HORS CIBLE": "hors_cible",
-  "Hors cible": "hors_cible",
-  "En attente décision": "en_attente_decision",
-  "Numéro invalide": "numero_invalide",
-  "Autres": "autres",
-};
-
 function hubspotRecord(row: any) {
   return { id: String(row.hubspot_id), properties: row.raw_data?.properties ?? {} };
 }
@@ -75,90 +42,6 @@ function contactStatusFromCall(value?: string | null) {
   if (["pas intéressé", "Pas intéressé"].includes(call)) return "Pas intéressé";
   if (["HORS CIBLE", "Hors cible", "Numéro invalide"].includes(call)) return "Non qualifié";
   return undefined;
-}
-
-function companyWorkflowFromContact(properties: Record<string, string | null | undefined>) {
-  const contactStatus = String(properties.statut_prospection || "").trim();
-  const rawCall = lastMultiValue(properties.statut_de_lappel);
-  const callStatus = COMPANY_CALL_STATUS[rawCall] || rawCall;
-
-  if (contactStatus === "RDV booké") return { status: "Démo prévue", leadStatus: "CONNECTED", callStatus: "interesse" };
-  if (contactStatus === "Conversation" && !["interesse_mais", "en_attente_decision"].includes(callStatus)) {
-    return { status: "Contact établi", leadStatus: "CONNECTED", callStatus: callStatus || "interesse" };
-  }
-  if (contactStatus === "À recycler") return { status: "Ultérieur", leadStatus: "BAD_TIMING", callStatus: callStatus || "a_une_date_ulterieure" };
-  if (contactStatus === "Pas intéressé") return { status: "Pas intéressé", leadStatus: "UNQUALIFIED", callStatus: callStatus || "pas_interesse" };
-  if (contactStatus === "Non qualifié" || contactStatus === "Perdu") return { status: "Perdu", leadStatus: "UNQUALIFIED", callStatus };
-  if (contactStatus === "À prospecter") return { status: "À contacter", leadStatus: "OPEN", callStatus };
-
-  if (callStatus === "nrp") return { status: "Tentative", leadStatus: "ATTEMPTED_TO_CONTACT", callStatus };
-  if (["a_rappeler", "occupe", "interesse_mais", "en_attente_decision"].includes(callStatus)) return { status: "À relancer", leadStatus: "BAD_TIMING", callStatus };
-  if (callStatus === "a_une_date_ulterieure") return { status: "Ultérieur", leadStatus: "BAD_TIMING", callStatus };
-  if (callStatus === "interesse") return { status: "Contact établi", leadStatus: "CONNECTED", callStatus };
-  if (callStatus === "pas_interesse") return { status: "Pas intéressé", leadStatus: "UNQUALIFIED", callStatus };
-  if (["hors_cible", "numero_invalide"].includes(callStatus)) return { status: "Perdu", leadStatus: "UNQUALIFIED", callStatus };
-  if (contactStatus === "Conversation") return { status: "Contact établi", leadStatus: "CONNECTED", callStatus };
-  if (contactStatus === "En prospection") return { status: "Tentative", leadStatus: "ATTEMPTED_TO_CONTACT", callStatus };
-  return { status: "À contacter", leadStatus: "OPEN", callStatus };
-}
-
-async function syncCompanyProspectionFromContact(
-  supabase: ReturnType<typeof getSupabaseAdmin>,
-  contact: any,
-  contactProperties: Record<string, string | null | undefined>,
-  source: string,
-) {
-  let companyRow: any = null;
-  if (contact?.company_id) {
-    const result = await supabase.from("companies").select("*").eq("id", contact.company_id).maybeSingle();
-    companyRow = result.data;
-  }
-
-  if (!companyRow) {
-    const contactWithAssociations = await hubspotJson(`/crm/objects/2026-03/contacts/${encodeURIComponent(String(contact.hubspot_id))}?associations=companies`);
-    const companyHubSpotId = contactWithAssociations.associations?.companies?.results?.[0]?.id;
-    if (companyHubSpotId) {
-      const result = await supabase.from("companies").select("*").eq("hubspot_id", String(companyHubSpotId)).maybeSingle();
-      companyRow = result.data;
-    }
-  }
-
-  if (!companyRow?.hubspot_id) return;
-
-  const workflow = companyWorkflowFromContact(contactProperties);
-  // A contact outcome must not reopen an advanced or closed company, or
-  // disqualify an entire account because one of its contacts is invalid.
-  const currentCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(String(companyRow.hubspot_id))}?properties=statut_prospection,lifecyclestage,hs_lead_status`);
-  const current = currentCompany.properties || {};
-  if (String(current.lifecyclestage || "").toLowerCase() === "customer" || current.hs_lead_status === "OPEN_DEAL" ||
-      ["Démo prévue", "Opportunité", "Gagné", "Perdu", "Pas intéressé"].includes(current.statut_prospection)) return;
-  if (["Perdu", "Pas intéressé"].includes(workflow.status)) return;
-  const reminder = contactProperties.date_recyclage || contactProperties.date_prochaine_relance || "";
-  const companyProperties: Record<string, string> = {
-    statut_prospection: workflow.status,
-    hs_lead_status: workflow.leadStatus,
-    statut_de_lappel: workflow.callStatus || "",
-    date_de_rappel: reminder,
-  };
-
-  const updatedCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(String(companyRow.hubspot_id))}`, {
-    method: "PATCH",
-    body: JSON.stringify({ properties: companyProperties }),
-  });
-
-  const merged = { ...(companyRow.raw_data?.properties ?? {}), ...companyProperties, ...(updatedCompany.properties ?? {}) };
-  const { error } = await supabase.from("companies").update({
-    raw_data: { ...companyRow.raw_data, ...updatedCompany, properties: merged, updatedAt: new Date().toISOString() },
-    hubspot_updated_at: new Date().toISOString(),
-    prospecting_status: workflow.status,
-    qualification_status: workflow.status,
-    qualification_score: COMPANY_STATUS_SCORE[workflow.status] ?? companyRow.qualification_score,
-    qualification_reason: `Statut mis à jour depuis le setter (${source})`,
-    qualification_next_action_at: reminder || null,
-    qualification_last_call_status: workflow.callStatus || companyRow.qualification_last_call_status || null,
-    qualification_source: "sales_cockpit_setter",
-  }).eq("hubspot_id", String(companyRow.hubspot_id));
-  if (error) throw new Error(`Contact enregistré dans HubSpot, mais synchronisation locale de l’entreprise échouée : ${error.message}`);
 }
 
 async function refreshRecommendationScores() {
@@ -238,12 +121,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         owner_hubspot_id: props.hubspot_owner_id ?? null,
       }).eq("hubspot_id", id);
       if (error) throw new Error(`Contact enregistré dans HubSpot, mais synchronisation locale échouée : ${error.message}`);
-      else {
-        if (Object.keys(properties).some(key => PROSPECTION_KEYS.has(key))) {
-          await syncCompanyProspectionFromContact(supabase, existing, props, "fiche contact");
-        }
-        await refreshRecommendationScores();
-      }
+      else await refreshRecommendationScores();
     }
     return NextResponse.json(data);
   } catch (error) {
@@ -330,7 +208,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                 raw_data: { ...contact.raw_data, ...updatedContact, properties: mergedContactProps, updatedAt: new Date().toISOString() },
                 hubspot_updated_at: new Date().toISOString(),
               }).eq("hubspot_id", id);
-              await syncCompanyProspectionFromContact(supabase, contact, mergedContactProps, "résultat d’appel");
             }
           }
           await refreshRecommendationScores();

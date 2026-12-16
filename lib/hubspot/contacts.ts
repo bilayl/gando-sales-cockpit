@@ -1,5 +1,5 @@
 import { hubspotJson } from "@/lib/hubspot";
-import { ensureCompanyProspectionOptions, ensureContactProspectionOptions } from "@/lib/hubspot/qualification-schema";
+import { ensureContactProspectionOptions } from "@/lib/hubspot/qualification-schema";
 
 export type HubSpotRecord = {
   id: string;
@@ -61,20 +61,6 @@ const OUTCOME_MAP: Record<string, OutcomeMapping> = {
   "Intéressé mais": { callStatus: "Intéressé mais", prospectionStatus: "Conversation", resultStatus: "À rappeler" },
 };
 
-const COMPANY_OUTCOME_MAP: Record<string, { callStatus: string; leadStatus?: string; prospectionStatus?: string }> = {
-  "NRP": { callStatus: "nrp", leadStatus: "ATTEMPTED_TO_CONTACT", prospectionStatus: "Tentative" },
-  "Occupé": { callStatus: "occupe", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
-  "À rappeler": { callStatus: "a_rappeler", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
-  "A Rappeler": { callStatus: "a_rappeler", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
-  "Intéressé": { callStatus: "interesse", leadStatus: "CONNECTED", prospectionStatus: "Contact établi" },
-  "RDV pris": { callStatus: "interesse", leadStatus: "CONNECTED", prospectionStatus: "Démo prévue" },
-  "Pas intéressé": { callStatus: "pas_interesse", leadStatus: "UNQUALIFIED", prospectionStatus: "Pas intéressé" },
-  "Hors cible": { callStatus: "hors_cible", leadStatus: "UNQUALIFIED", prospectionStatus: "Perdu" },
-  "Numéro invalide": { callStatus: "numero_invalide", leadStatus: "UNQUALIFIED", prospectionStatus: "Perdu" },
-  "A une date ultérieure": { callStatus: "a_une_date_ulterieure", leadStatus: "BAD_TIMING", prospectionStatus: "Ultérieur" },
-  "Intéressé mais": { callStatus: "interesse_mais", leadStatus: "BAD_TIMING", prospectionStatus: "À relancer" },
-};
-
 export async function saveCallOutcome(contactId: string, outcome: string, reminderAt?: string) {
   const mapped = OUTCOME_MAP[outcome];
   if (!mapped) throw new Error("Résultat d’appel invalide");
@@ -105,28 +91,7 @@ export async function saveCallOutcome(contactId: string, outcome: string, remind
     body: JSON.stringify({ properties }),
   });
 
-  let updatedCompany = null;
-  const companyId = contact.associations?.companies?.results?.[0]?.id;
-  const companyOutcome = COMPANY_OUTCOME_MAP[outcome];
-  if (companyId && companyOutcome && !["Numéro invalide", "Hors cible", "Pas intéressé"].includes(outcome)) {
-    const currentCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(companyId)}?properties=statut_prospection,lifecyclestage,hs_lead_status`);
-    const current = currentCompany.properties || {};
-    if (String(current.lifecyclestage || "").toLowerCase() === "customer" || current.hs_lead_status === "OPEN_DEAL" || ["Démo prévue", "Opportunité", "Gagné", "Perdu", "Pas intéressé"].includes(current.statut_prospection)) {
-      return { contact: updatedContact, company: null, task: null };
-    }
-    await ensureCompanyProspectionOptions();
-    const companyProperties: Record<string, string> = {
-      statut_de_lappel: companyOutcome.callStatus,
-      date_de_rappel: parsedReminder ? parsedReminder.toISOString() : "",
-    };
-    if (companyOutcome.leadStatus) companyProperties.hs_lead_status = companyOutcome.leadStatus;
-    if (companyOutcome.prospectionStatus) companyProperties.statut_prospection = companyOutcome.prospectionStatus;
-    updatedCompany = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(companyId)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ properties: companyProperties }),
-    });
-  }
-
-  // WF01-WF04 remain the source of truth for tasks and recycling.
-  return { contact: updatedContact, company: updatedCompany, task: null };
+  // WF01-WF04 remain the source of truth for tasks and recycling. The company
+  // status is written by POST /api/companies/[id]/status only.
+  return { contact: updatedContact, company: null, task: null };
 }
