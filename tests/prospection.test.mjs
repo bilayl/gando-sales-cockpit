@@ -17,6 +17,7 @@ const {
   ProspectionRuleError,
   readProspection,
   applyCallResult,
+  applyManualStatus,
   queueBucket,
   compareForQueue,
   toHubSpotProperties,
@@ -281,6 +282,78 @@ test("a call result keeps the customer flag and closes the missed-meeting marker
   const next = applyCallResult(state({ statut: "À relancer", client: true, rdvManque: true }), { resultat: "PAS_DE_REPONSE" }, NOW);
   assert.equal(next.client, true);
   assert.equal(next.rdvManque, false);
+});
+
+// ---------------------------------------------------------------------------
+// Manual edit
+// ---------------------------------------------------------------------------
+
+const DATED = state({ statut: "Tentative", rappel: "2026-12-10T08:00:00.000Z", motif: null, tentatives: 3 });
+const FUTURE = "2026-12-22T08:00:00.000Z";
+
+test("manual edit: each of the 6 statuses", () => {
+  const from = state({ statut: "Tentative", rappel: FUTURE, tentatives: 2, rdvManque: true });
+  assert.deepEqual(applyManualStatus(from, { statut: "À contacter" }, NOW),
+    { client: false, rdvManque: false, statut: "À contacter", rappel: null, motif: null, tentatives: 0 });
+  assert.deepEqual(applyManualStatus(from, { statut: "Tentative" }, NOW),
+    { client: false, rdvManque: false, statut: "Tentative", rappel: FUTURE, motif: null, tentatives: 2 });
+  assert.deepEqual(applyManualStatus(from, { statut: "Contact établi" }, NOW),
+    { client: false, rdvManque: false, statut: "Contact établi", rappel: FUTURE, motif: null, tentatives: 0 });
+  assert.deepEqual(applyManualStatus(from, { statut: "À relancer" }, NOW),
+    { client: false, rdvManque: false, statut: "À relancer", rappel: FUTURE, motif: null, tentatives: 2 });
+  assert.deepEqual(applyManualStatus(from, { statut: "RDV posé", rappel: FUTURE }, NOW),
+    { client: false, rdvManque: false, statut: "RDV posé", rappel: null, motif: null, tentatives: 0 });
+  assert.deepEqual(applyManualStatus(from, { statut: "Écarté", motif: "hors_cible", rappel: FUTURE }, NOW),
+    { client: false, rdvManque: false, statut: "Écarté", rappel: null, motif: "hors_cible", tentatives: 0 });
+});
+
+test("manual edit: date kept, cleared, replaced, past or invalid", () => {
+  // Kept as is, even overdue.
+  assert.equal(applyManualStatus(DATED, { statut: "À relancer" }, NOW).rappel, "2026-12-10T08:00:00.000Z");
+  assert.equal(applyManualStatus(DATED, { statut: "Contact établi", rappel: null }, NOW).rappel, null);
+  assert.equal(applyManualStatus(DATED, { statut: "Contact établi", rappel: "" }, NOW).rappel, null);
+  assert.equal(applyManualStatus(DATED, { statut: "Tentative", rappel: "2026-12-22T09:00" }, NOW).rappel, FUTURE);
+  assert.throws(() => applyManualStatus(DATED, { statut: "À relancer", rappel: "2026-12-16T08:00:00Z" }, NOW),
+    { code: "RAPPEL_PASSE", message: "La date de rappel doit être dans le futur." });
+  assert.throws(() => applyManualStatus(DATED, { statut: "À relancer", rappel: "demain" }, NOW),
+    { code: "RAPPEL_INVALIDE", message: "La date de rappel n’est pas valide." });
+  // A date given with a status that carries none is ignored, even an invalid one.
+  assert.equal(applyManualStatus(DATED, { statut: "À contacter", rappel: "demain" }, NOW).rappel, null);
+});
+
+test("manual edit: motif required, kept when already discarded, invalid refused", () => {
+  assert.throws(() => applyManualStatus(DATED, { statut: "Écarté" }, NOW),
+    { code: "MOTIF_MANQUANT", message: "Choisissez un motif pour écarter ce compte." });
+  assert.throws(() => applyManualStatus(DATED, { statut: "Écarté", motif: "  " }, NOW), { code: "MOTIF_MANQUANT" });
+  assert.throws(() => applyManualStatus(DATED, { statut: "Écarté", motif: "fache" }, NOW),
+    { code: "MOTIF_INVALIDE", message: "Ce motif d’écart n’existe pas." });
+  const discarded = state({ statut: "Écarté", motif: "deja_equipe" });
+  assert.equal(applyManualStatus(discarded, { statut: "Écarté" }, NOW).motif, "deja_equipe");
+  assert.equal(applyManualStatus(discarded, { statut: "Écarté", motif: "autre" }, NOW).motif, "autre");
+  assert.throws(() => applyManualStatus(state({ statut: "Écarté", motif: null }), { statut: "Écarté" }, NOW), { code: "MOTIF_MANQUANT" });
+  // The motif only lives with « Écarté ».
+  assert.equal(applyManualStatus(discarded, { statut: "À contacter", motif: "autre" }, NOW).motif, null);
+});
+
+test("manual edit: counter kept for « Tentative » and « À relancer », reset otherwise", () => {
+  const counted = state({ statut: "Tentative", tentatives: 4 });
+  assert.equal(applyManualStatus(counted, { statut: "Tentative" }, NOW).tentatives, 4);
+  assert.equal(applyManualStatus(counted, { statut: "À relancer" }, NOW).tentatives, 4);
+  for (const statut of ["À contacter", "Contact établi", "RDV posé"]) {
+    assert.equal(applyManualStatus(counted, { statut }, NOW).tentatives, 0, statut);
+  }
+  assert.equal(applyManualStatus(counted, { statut: "Écarté", motif: "autre" }, NOW).tentatives, 0);
+});
+
+test("manual edit: keeps the customer flag, clears the missed-meeting marker, refuses an unknown status", () => {
+  const next = applyManualStatus(state({ statut: "À relancer", client: true, rdvManque: true }), { statut: "À relancer" }, NOW);
+  assert.equal(next.client, true);
+  assert.equal(next.rdvManque, false);
+  let error;
+  try { applyManualStatus(state(), { statut: "Gagné" }, NOW); } catch (e) { error = e; }
+  assert.ok(error instanceof ProspectionRuleError);
+  assert.equal(error.code, "STATUT_INCONNU");
+  assert.equal(error.message, "Statut de prospection inconnu.");
 });
 
 // ---------------------------------------------------------------------------
