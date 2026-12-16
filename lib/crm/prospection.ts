@@ -45,6 +45,12 @@ export type CallResultInput = {
 
 export type CallResultState = ProspectionState & { qualiteContact: ContactQuality | null };
 
+export type ManualStatusInput = {
+  statut: ProspectionStatus;
+  rappel?: string | null;               // undefined: keep the current date; null or "": clear it
+  motif?: DiscardReason | string | null;
+};
+
 export type ReadProspectionOptions = {
   // The caller knows the company has a won deal (deals are not on the record).
   hasWonDeal?: boolean;
@@ -61,7 +67,7 @@ export type CompanyRecord = {
 
 export type ProspectionRuleCode =
   | "RAPPEL_MANQUANT" | "RAPPEL_INVALIDE" | "RAPPEL_PASSE"
-  | "MOTIF_MANQUANT" | "MOTIF_INVALIDE" | "RESULTAT_INCONNU";
+  | "MOTIF_MANQUANT" | "MOTIF_INVALIDE" | "RESULTAT_INCONNU" | "STATUT_INCONNU";
 
 // A business rule refused the input. `message` is French and can be shown as is.
 export class ProspectionRuleError extends Error {
@@ -215,6 +221,45 @@ export function applyCallResult(state: ProspectionState, input: CallResultInput,
     default:
       throw new ProspectionRuleError("RESULTAT_INCONNU", "Résultat d’appel inconnu.");
   }
+}
+
+// ---------------------------------------------------------------------------
+// Applying a manual edit
+// ---------------------------------------------------------------------------
+
+// Statuses that carry a callback date, and those whose attempt counter survives
+// a manual edit (the account is still being chased by phone).
+const STATUSES_WITH_DATE: readonly ProspectionStatus[] = ["Tentative", "Contact établi", "À relancer"];
+const STATUSES_KEEPING_ATTEMPTS: readonly ProspectionStatus[] = ["Tentative", "À relancer"];
+
+export function applyManualStatus(state: ProspectionState, input: ManualStatusInput, now: Date): ProspectionState {
+  const statut = input.statut;
+  if (!(PROSPECTION_STATUSES as readonly string[]).includes(statut)) {
+    throw new ProspectionRuleError("STATUT_INCONNU", "Statut de prospection inconnu.");
+  }
+  // Same as a call result: the edit handles the missed meeting.
+  const base = { client: state.client, rdvManque: false };
+  const tentatives = STATUSES_KEEPING_ATTEMPTS.includes(statut) ? attemptCount(state.tentatives) : 0;
+  const rappel = STATUSES_WITH_DATE.includes(statut) ? manualDate(state.rappel, input.rappel, now.getTime()) : null;
+  const motif = statut === "Écarté" ? manualMotif(state, input.motif) : null;
+  return { ...base, statut, rappel, motif, tentatives };
+}
+
+// undefined keeps the current date as is, even overdue: the user did not touch it.
+function manualDate(current: string | null, value: string | null | undefined, nowMs: number): string | null {
+  if (value === undefined) return current;
+  return futureDate(value, nowMs);
+}
+
+// No motif supplied on an account already discarded keeps its current motif.
+function manualMotif(state: ProspectionState, value: unknown): DiscardReason {
+  if (text(value) === "") {
+    if (state.statut === "Écarté" && state.motif) return state.motif;
+    throw new ProspectionRuleError("MOTIF_MANQUANT", "Choisissez un motif pour écarter ce compte.");
+  }
+  const motif = asDiscardReason(value);
+  if (!motif) throw new ProspectionRuleError("MOTIF_INVALIDE", "Ce motif d’écart n’existe pas.");
+  return motif;
 }
 
 // HubSpot company properties to write for a state. Empty strings clear a field.
