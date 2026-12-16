@@ -30,14 +30,15 @@ import {
 import { toast } from "sonner";
 import { CallObjectionCoachPanel } from "@/components/call-objection-coach-panel";
 import { PostCallEmailButton } from "@/components/post-call-email-button";
-import { COMPANY_PIPELINE, deriveCompanyStage, type CompanyStage } from "@/components/company-prospection-board";
 import { QualificationProperties } from "@/components/qualification-properties";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { buildCallObjectionCoach } from "@/lib/call-objection-coach";
-import { compareCompanyProspectionPriority, getCompanyProspectionDecision } from "@/lib/company-prospection-priority";
+import { describeProspection } from "@/lib/company-prospection-priority";
+import { companyProspection } from "@/lib/crm/company-queue";
+import { compareForQueue, queueBucket } from "@/lib/crm/prospection";
 import { getSessionCallTimeForProperties } from "@/lib/call-timing";
 import { useProspectionSessionData, type ProspectionTaskSummary as TaskSummary } from "@/hooks/queries/use-prospection-session";
 import { queryKeys } from "@/lib/query/query-keys";
@@ -53,8 +54,6 @@ type Props = {
 };
 
 type CallOutcome = "MEETING" | "FOLLOW_UP" | "NO_ANSWER" | "NOT_INTERESTED" | "WRONG_CONTACT";
-
-const STAGE_LABELS = Object.fromEntries(COMPANY_PIPELINE.map(column => [column.value, column.label])) as Record<CompanyStage, string>;
 
 const OUTCOMES: Array<{
   value: CallOutcome;
@@ -355,13 +354,12 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   const [evaluationTime, setEvaluationTime] = useState(Date.now);
 
   const activeIds = useMemo(() => {
-    const now = evaluationTime;
+    const now = new Date(evaluationTime);
     return companies
       .filter(company => {
-        const stage = deriveCompanyStage(company, now);
         // Do not spend the first 100 session slots on locations where it is night.
-        return getCompanyProspectionDecision(company, stage, now).bucket === "ACTIONABLE"
-          && getSessionCallTimeForProperties(company.properties, new Date(now)).callNow;
+        return queueBucket(companyProspection(company), now) === "a_appeler"
+          && getSessionCallTimeForProperties(company.properties, now).callNow;
       })
       .map(company => company.id)
       .slice(0, 100);
@@ -401,14 +399,14 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   }, [open, resetGlobalSession, setIndex, startGlobalSession]);
 
   const queue = useMemo(() => {
-    const now = evaluationTime;
+    const now = new Date(evaluationTime);
     return companies
       .map(company => {
-        const stage = deriveCompanyStage(company, now);
-        return { company, stage, summary: summaries[company.id], decision: getCompanyProspectionDecision(company, stage, now) };
+        const state = companyProspection(company);
+        return { company, state, summary: summaries[company.id], decision: describeProspection(state, now) };
       })
       .filter(item => {
-        if (item.decision.bucket !== "ACTIONABLE") return false;
+        if (queueBucket(item.state, now) !== "a_appeler") return false;
         // Match the phone and time used by the actual Allo button: a task can
         // supply a contact number different from the company switchboard.
         const number = String(item.summary?.nextTask?.sourceContactPhone || item.company.properties.phone || "").trim();
@@ -416,13 +414,15 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
         return getSessionCallTimeForProperties({
           ...item.company.properties,
           phone: number,
-        }, new Date(now)).callNow;
+        }, now).callNow;
       })
       .sort((a, b) => {
+        // The order of the queue comes from the status module; a task only
+        // separates two accounts the queue ranks the same.
+        const priority = compareForQueue(a.state, b.state, now);
+        if (priority !== 0) return priority;
         const tasks = taskRank(a.summary) - taskRank(b.summary);
         if (tasks !== 0) return tasks;
-        const priority = compareCompanyProspectionPriority(a, b, now);
-        if (priority !== 0) return priority;
         const aDue = a.summary?.nextTask?.dueAt ? Date.parse(a.summary.nextTask.dueAt) : Number.MAX_SAFE_INTEGER;
         const bDue = b.summary?.nextTask?.dueAt ? Date.parse(b.summary.nextTask.dueAt) : Number.MAX_SAFE_INTEGER;
         return aDue - bDue;
@@ -574,7 +574,7 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   const task = current?.summary?.nextTask || null;
   const currentPhone = String(task?.sourceContactPhone || p.phone || "").trim();
   const currentTiming = getSessionCallTimeForProperties({ ...p, phone: currentPhone }, new Date(evaluationTime));
-  const currentReminder = p.qualification_next_action_at || p.date_de_rappel || p.notes_next_activity_date;
+  const currentReminder = current?.state.rappel ?? null;
   const needsReminder = outcome === "FOLLOW_UP" || outcome === "NO_ANSWER" || outcome === "WRONG_CONTACT";
   const withalloReady = Boolean(withallo?.configured && withallo?.connected === true);
 
@@ -631,7 +631,7 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
                     </div>
                   ) : null}
 
-                  <div className="grid grid-cols-2 gap-2"><div className="rounded-lg border border-border p-3"><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Dernier résultat</div><div className="mt-1 truncate text-sm font-semibold">{p.statut_de_lappel || STAGE_LABELS[current.stage]}</div></div><div className="rounded-lg border border-border p-3"><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Échéance</div><div className="mt-1 truncate text-sm font-semibold">{formatDateTime(currentReminder)}</div></div></div>
+                  <div className="grid grid-cols-2 gap-2"><div className="rounded-lg border border-border p-3"><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Dernier résultat</div><div className="mt-1 truncate text-sm font-semibold">{p.statut_de_lappel || current.state.statut}</div></div><div className="rounded-lg border border-border p-3"><div className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">Échéance</div><div className="mt-1 truncate text-sm font-semibold">{formatDateTime(currentReminder)}</div></div></div>
 
                   <div className="rounded-xl border border-border bg-background p-3 text-xs leading-5">
                     <div className="flex flex-wrap items-center gap-2">

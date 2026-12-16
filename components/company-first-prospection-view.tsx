@@ -6,7 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Building2, ListFilter, Loader2, MapPin, RefreshCw, Search } from "lucide-react";
 import { CompanyMultiFilter } from "@/components/company-multi-filter";
 import { NewCompanyDialog } from "@/components/new-company-dialog";
-import { CompanyProspectionBoard, COMPANY_PIPELINE, deriveCompanyStage, type CompanyStage } from "@/components/company-prospection-board";
+import { CompanyProspectionBoard, type CompanyStage } from "@/components/company-prospection-board";
 import { SdrWorkQueue } from "@/components/sdr-work-queue";
 import { ProspectionSession } from "@/components/prospection-session";
 import { PageHeader } from "@/components/cockpit/page-header";
@@ -21,7 +21,9 @@ import { useCompanies, type CompanyRecord as Company } from "@/hooks/queries/use
 import { useOwners, useSegments } from "@/hooks/queries/use-prospection-reference-data";
 import { useCompanyProspectionParams } from "@/hooks/use-company-prospection-params";
 import { companyMatchesFilters } from "@/lib/company-multi-filters";
-import { compareCompanyProspectionPriority, getCompanyProspectionDecision } from "@/lib/company-prospection-priority";
+import { describeProspection } from "@/lib/company-prospection-priority";
+import { companyProspection } from "@/lib/crm/company-queue";
+import { compareForQueue, type ProspectionStatus } from "@/lib/crm/prospection";
 import {
   PROSPECTION_SEGMENT_PREFS_EVENT,
   orderVisibleCompanySegments,
@@ -32,22 +34,11 @@ import { queryKeys } from "@/lib/query/query-keys";
 import { formatDate } from "@/lib/utils";
 import { isWithinFrenchCallWindow } from "@/lib/call-timing";
 
-const STAGE_LABELS = Object.fromEntries(COMPANY_PIPELINE.map(column => [column.value, column.label]));
+// Statuses that carry a callback date worth showing in the table.
+const REMINDER_STATUSES: ProspectionStatus[] = ["Tentative", "Contact établi", "À relancer"];
 
 function companyLocation(properties: Record<string, string | null | undefined>) {
   return [properties.zip || properties.postal_code, properties.city, properties.state, properties.country].filter(Boolean).join(" · ") || "—";
-}
-
-function companySuggestion(stage: CompanyStage, decision: ReturnType<typeof getCompanyProspectionDecision>) {
-  if (decision.priorityLabel === "P1 · RDV manqué") return "Rappeler le prospect absent pour reprogrammer";
-  if (decision.bucket === "SNOOZED") return "Attendre la prochaine relance";
-  if (decision.bucket === "OPPORTUNITY") return "Préparer le RDV / deal";
-  if (decision.bucket === "EXCLUDED") return "Ne pas appeler";
-  if (decision.priority === 1) return "Traiter la tâche en retard";
-  if (stage === "FOLLOW_UP") return "Rappeler maintenant";
-  if (stage === "ATTEMPTED_TO_CONTACT") return "Retenter l'appel";
-  if (stage === "CONNECTED") return "Qualifier la prochaine étape";
-  return "Effectuer le prochain appel";
 }
 
 // GAN-2005 : la bascule Base / Pipeline est masquée. Le tableau s'affiche toujours, même si l'adresse
@@ -127,20 +118,19 @@ export function CompanyFirstProspectionView() {
         .filter(Boolean)
         .join(" ")
         .toLowerCase();
-      const stage = deriveCompanyStage(company);
       return (!needle || haystack.includes(needle))
-        && companyMatchesFilters(p, filters, stage);
+        && companyMatchesFilters(p, filters, companyProspection(company).statut);
     });
   }, [companies, query, filters]);
 
   const classified = useMemo(() => {
-    const now = evaluationTime;
+    const now = new Date(evaluationTime);
     return baseFiltered
       .map(company => {
-        const stage = deriveCompanyStage(company, now);
-        return { company, stage, decision: getCompanyProspectionDecision(company, stage, now) };
+        const state = companyProspection(company);
+        return { company, state, decision: describeProspection(state, now) };
       })
-      .sort((a, b) => compareCompanyProspectionPriority(a, b, now));
+      .sort((a, b) => compareForQueue(a.state, b.state, now));
   }, [baseFiltered, evaluationTime]);
 
   const filtered = useMemo(
@@ -312,14 +302,14 @@ export function CompanyFirstProspectionView() {
                   <TableRow><TableCell colSpan={9} className="h-52 text-center"><Loader2 className="mx-auto animate-spin text-muted-foreground" /></TableCell></TableRow>
                 ) : filtered.map(company => {
                   const p = company.properties;
-                  const stage = deriveCompanyStage(company);
-                  const decision = getCompanyProspectionDecision(company, stage);
+                  const state = companyProspection(company);
+                  const decision = describeProspection(state, evaluationTime);
                   return (
                     <TableRow key={company.id} className="cursor-pointer" onClick={() => router.push(`/companies/${company.id}`)}>
                       <TableCell className="hidden 2xl:table-cell"><Badge variant={decision.bucket === "ACTIONABLE" ? "secondary" : "outline"}>{decision.priorityLabel}</Badge></TableCell>
                       <TableCell className="hidden xl:table-cell">
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-foreground">{companySuggestion(stage, decision)}</div>
+                          <div className="text-xs font-semibold text-foreground">{decision.suggestion}</div>
                           <div className="mt-1 max-w-[240px] text-[10px] leading-4 text-muted-foreground">{decision.reason}</div>
                         </div>
                       </TableCell>
@@ -330,8 +320,8 @@ export function CompanyFirstProspectionView() {
                         </div>
                       </TableCell>
                       <TableCell className="hidden text-xs text-muted-foreground 2xl:table-cell"><span className="inline-flex items-center gap-1.5"><MapPin size={12} />{companyLocation(p)}</span></TableCell>
-                      <TableCell><Badge variant="outline">{STAGE_LABELS[stage]}</Badge></TableCell>
-                      <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">{stage === "LATER" || stage === "FOLLOW_UP" ? formatDate(p.qualification_next_action_at || p.date_de_rappel || p.notes_next_activity_date) : "—"}</TableCell>
+                      <TableCell><Badge variant="outline">{state.statut}</Badge></TableCell>
+                      <TableCell className="hidden text-xs text-muted-foreground lg:table-cell">{state.rappel && REMINDER_STATUSES.includes(state.statut) ? formatDate(state.rappel) : "—"}</TableCell>
                       <TableCell className="hidden 2xl:table-cell">{p.qualification_contacts_count || p.num_associated_contacts || 0}</TableCell>
                       <TableCell className="hidden 2xl:table-cell">{p.qualification_deals_count || p.num_associated_deals || 0}</TableCell>
                       <TableCell className="hidden text-xs text-muted-foreground 2xl:table-cell">{formatDate(p.qualification_last_activity_at || p.notes_last_updated || p.hs_last_sales_activity_timestamp)}</TableCell>

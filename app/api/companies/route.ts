@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hubspotJson } from "@/lib/hubspot";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { mergeWithFreshProspection } from "@/lib/crm/company-queue";
 
 const COMPANY_PROSPECTION_PROPERTIES = [
   "name","domain","phone","website","zip","city","state","country","industry","description","hubspot_owner_id",
   "num_associated_contacts","num_associated_deals","hs_lead_status","lifecyclestage","statut_de_lappel","date_de_rappel","statut_prospection",
   "notes_next_activity_date","notes_last_updated","hs_last_sales_activity_timestamp","hs_object_source_label","createdate",
   "taille_flotte","taille_de_flo","solution_paiement_reservation","objections__retours",
+  "motif_ecart","nb_tentatives",
 ];
 
 const QUALIFICATION_SELECT = [
@@ -121,8 +123,8 @@ export async function GET(request: NextRequest) {
         results = cached.map(record => ({
           ...record,
           properties: {
-            ...record.properties,
-            ...(freshById.get(record.id) ?? {}),
+            // A prospection field HubSpot returns empty is not refilled from the cache.
+            ...mergeWithFreshProspection(record.properties, freshById.get(record.id) as Record<string, unknown> | undefined),
             qualification_status: record.properties.qualification_status,
           },
         }));

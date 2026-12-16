@@ -156,13 +156,14 @@ export function readProspection(
 ): ProspectionState {
   const p = recordProperties(company);
   const legacy = legacyStatus(p.statut_prospection);
-  const statut = legacy?.statut ?? "À contacter";
+  const flagged = legacyCallDiscard(p.statut_prospection, legacy, p.statut_de_lappel);
+  const statut = flagged ? "Écarté" : legacy?.statut ?? "À contacter";
 
   return {
     statut,
     // HubSpot's callback date first, then the local date, then HubSpot's next activity.
     rappel: firstIsoDate(p.date_de_rappel, p.qualification_next_action_at, p.notes_next_activity_date),
-    motif: asDiscardReason(p.motif_ecart) ?? legacy?.motif ?? null,
+    motif: asDiscardReason(p.motif_ecart) ?? flagged ?? legacy?.motif ?? null,
     tentatives: attemptCount(p.nb_tentatives),
     client: isCustomer(p, options),
     rdvManque: text(p.qualification_source) === MISSED_MEETING_SOURCE && statut === "À relancer",
@@ -380,6 +381,30 @@ function legacyStatus(value: unknown) {
   const raw = text(value);
   if (!raw) return null;
   return EXACT_LEGACY.get(raw) ?? NORMALIZED_LEGACY.get(normalize(raw)) ?? null;
+}
+
+// Before the 6 statuses, accounts to discard were flagged in the call status
+// (`statut_de_lappel`). Nothing writes it any more, but the flags are still in
+// HubSpot and the old queue hid those accounts. Until they are migrated to
+// « Écarté », read the flag as « Écarté » for an account the cockpit never
+// touched: `statut_prospection` empty, unknown, or an old value that reads as
+// « À contacter » (« À travailler », « À prospecter »). A current status is a
+// choice made in the cockpit and always wins, so reactivating the account, or
+// logging a call on it, overrides the old flag without touching the field.
+// Several flags (HubSpot lists them with « ; ») give the motif of the first,
+// in this order.
+const LEGACY_CALL_STATUS_DISCARDS: readonly DiscardReason[] = ["pas_interesse", "hors_cible", "numero_invalide"];
+
+function legacyCallDiscard(
+  statutProspection: unknown,
+  legacy: { statut: ProspectionStatus } | null,
+  callStatus: unknown,
+): DiscardReason | null {
+  const raw = normalize(text(statutProspection));
+  if (PROSPECTION_STATUSES.some(status => normalize(status) === raw)) return null;
+  if (legacy && legacy.statut !== "À contacter") return null;
+  const flags = text(callStatus).split(/[;,]/).map(flag => normalize(flag).replace(/[\s_-]+/g, "_"));
+  return LEGACY_CALL_STATUS_DISCARDS.find(reason => flags.includes(reason)) ?? null;
 }
 
 function asDiscardReason(value: unknown): DiscardReason | null {

@@ -1,166 +1,88 @@
-export type CompanyStage = "NEW" | "OPEN" | "ATTEMPTED_TO_CONTACT" | "CONNECTED" | "FOLLOW_UP" | "LATER" | "DEMO_SCHEDULED" | "OPEN_DEAL" | "WON" | "NOT_INTERESTED" | "LOST";
+// What the prospection screens show for a company: its place in the work list,
+// a priority label, the reason and the next action.
+//
+// The place and the order come from the status module (lib/crm/prospection.ts,
+// queueBucket and compareForQueue). This file only words them: it reads the
+// state the module returns and adds no rule of its own.
 
-type Company = { id: string; properties: Record<string, string | null | undefined> };
+import { DISCARD_REASON_LABELS, queueBucket, type ProspectionState, type QueueBucket } from "./crm/prospection";
 
+// The work filters of the Prospection screen (and of its `work` URL parameter).
 export type ProspectionBucket = "ACTIONABLE" | "OPPORTUNITY" | "SNOOZED" | "EXCLUDED";
 
 export type CompanyProspectionDecision = {
-  bucket: ProspectionBucket;
-  priority: number;
+  // null: a customer, which belongs to no work list (it only shows under « Tous »).
+  bucket: ProspectionBucket | null;
   priorityLabel: string;
   reason: string;
+  suggestion: string;
 };
 
-function normalize(value?: string | null) {
-  return String(value || "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[_-]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+const WORK_BUCKET: Record<QueueBucket, ProspectionBucket> = {
+  a_appeler: "ACTIONABLE",
+  rdv_poses: "OPPORTUNITY",
+  plus_tard: "SNOOZED",
+  ecartes: "EXCLUDED",
+};
+
+export function workBucket(state: ProspectionState, now: Date | number): ProspectionBucket | null {
+  const bucket = queueBucket(state, toDate(now));
+  return bucket === null ? null : WORK_BUCKET[bucket];
 }
 
-function dateMs(value?: string | null) {
-  if (!value) return NaN;
-  const numeric = Number(value);
-  return Number.isFinite(numeric) && String(value).length >= 12 ? numeric : Date.parse(value);
-}
+export function describeProspection(state: ProspectionState, now: Date | number = Date.now()): CompanyProspectionDecision {
+  const bucket = workBucket(state, now);
 
-function containsAny(value: string, terms: string[]) {
-  return terms.some(term => value.includes(term));
-}
-
-const HARD_EXCLUSION_TERMS = [
-  "pas interesse",
-  "ne souhaite pas donner suite",
-  "hors cible",
-  "numero invalide",
-  "non qualifie",
-  "perdu",
-];
-
-const OPPORTUNITY_TERMS = [
-  "demo prevue",
-  "demo planifiee",
-  "rdv booke",
-  "rdv pris",
-  "rendez vous planifie",
-  "rendez vous pris",
-  "opportunite",
-];
-
-export function getCompanyProspectionDecision(
-  company: Company,
-  stage: CompanyStage,
-  now = Date.now(),
-): CompanyProspectionDecision {
-  const p = company.properties;
-  const statusText = [
-    p.statut_de_lappel,
-    p.statut_prospection,
-    p.qualification_status,
-    p.prospecting_status,
-    p.qualification_last_call_status,
-    p.hs_lead_status,
-  ].map(normalize).filter(Boolean).join(" | ");
-
-  if (
-    stage === "WON"
-    || normalize(p.lifecyclestage) === "customer"
-    || containsAny(statusText, ["gagne", "won"])
-  ) {
-    return { bucket: "EXCLUDED", priority: 99, priorityLabel: "Exclu", reason: "Compte déjà gagné / client" };
+  if (state.client) {
+    return { bucket, priorityLabel: "Client", reason: "Compte déjà client", suggestion: "Ne pas appeler" };
   }
 
-  if (stage === "NOT_INTERESTED") {
-    return { bucket: "EXCLUDED", priority: 98, priorityLabel: "Pas intéressé", reason: "Prospect non intéressé" };
+  switch (bucket) {
+    case "EXCLUDED":
+      return {
+        bucket,
+        priorityLabel: "Écarté",
+        reason: state.motif ? `Écarté : ${DISCARD_REASON_LABELS[state.motif]}` : "Compte écarté de la prospection",
+        suggestion: "Ne pas appeler",
+      };
+    case "OPPORTUNITY":
+      return { bucket, priorityLabel: "RDV posé", reason: "RDV posé : sorti de la prospection active", suggestion: "Préparer le RDV / deal" };
+    case "SNOOZED":
+      return { bucket, priorityLabel: "À échéance", reason: "Prochaine action planifiée dans le futur", suggestion: "Attendre la prochaine relance" };
+    default:
+      break;
   }
 
-  // A missed meeting is an urgent SDR callback, never a dormant lead. Even
-  // when the HubSpot task is due slightly later today, keep it in Prospection.
-  if (stage === "FOLLOW_UP" && p.qualification_source === "meeting_no_show") {
+  // « À appeler »: the labels follow the order of the queue.
+  if (state.rdvManque) {
     return {
-      bucket: "ACTIONABLE",
-      priority: 1,
+      bucket,
       priorityLabel: "P1 · RDV manqué",
-      reason: p.qualification_reason || "Prospect absent au rendez-vous — le SDR doit rappeler pour reprogrammer",
+      reason: "Prospect absent au rendez-vous — le SDR doit rappeler pour reprogrammer",
+      suggestion: "Rappeler le prospect absent pour reprogrammer",
     };
   }
-
-  if (stage === "DEMO_SCHEDULED") {
-    return { bucket: "OPPORTUNITY", priority: 88, priorityLabel: "Démo prévue", reason: "Démo déjà planifiée : sortir de la prospection active" };
+  if (state.statut !== "À contacter" && state.rappel) {
+    return { bucket, priorityLabel: "P2 · Relance", reason: "Rappel arrivé à échéance", suggestion: "Rappeler maintenant" };
   }
-
-  if (stage === "LOST" || containsAny(statusText, HARD_EXCLUSION_TERMS)) {
-    const reason = containsAny(statusText, ["pas interesse", "ne souhaite pas donner suite"])
-      ? "Pas intéressé / ne souhaite pas donner suite"
-      : containsAny(statusText, ["hors cible", "non qualifie"])
-        ? "Hors cible / non qualifié"
-        : containsAny(statusText, ["numero invalide"])
-          ? "Numéro invalide"
-          : "Compte perdu / clôturé";
-    return { bucket: "EXCLUDED", priority: 99, priorityLabel: "Exclu", reason };
+  if (state.statut === "À relancer") {
+    return { bucket, priorityLabel: "P2 · Relance", reason: "À relancer, sans date de rappel", suggestion: "Rappeler maintenant" };
   }
-
-  if (stage === "OPEN_DEAL" || containsAny(statusText, OPPORTUNITY_TERMS)) {
-    return { bucket: "OPPORTUNITY", priority: 90, priorityLabel: "Opportunité", reason: "Besoin qualifié et opportunité commerciale en cours" };
+  if (state.statut === "Contact établi") {
+    return { bucket, priorityLabel: "P3 · Contacté", reason: "Contact établi, prochaine action à qualifier", suggestion: "Qualifier la prochaine étape" };
   }
-
-  const reminder = dateMs(p.qualification_next_action_at || p.date_de_rappel || p.notes_next_activity_date);
-  if (Number.isFinite(reminder) && reminder > now) {
-    return { bucket: "SNOOZED", priority: 80, priorityLabel: "À échéance", reason: "Prochaine action planifiée dans le futur" };
+  if (state.statut === "Tentative") {
+    const attempts = state.tentatives;
+    return {
+      bucket,
+      priorityLabel: "P4 · Recontact",
+      reason: attempts > 0 ? `${attempts} tentative${attempts > 1 ? "s" : ""} sans réponse` : "Tentative précédente sans conversion",
+      suggestion: "Retenter l'appel",
+    };
   }
-
-  // Calling hours are a UI/session permission, not a prospect's pipeline state.
-  // Keep qualified leads in "À appeler" even outside opening hours.
-
-  const overdueTasks = Number(p.qualification_overdue_tasks || 0);
-  if (overdueTasks > 0) {
-    return { bucket: "ACTIONABLE", priority: 1, priorityLabel: "P1 · En retard", reason: `${overdueTasks} tâche${overdueTasks > 1 ? "s" : ""} HubSpot en retard` };
-  }
-
-  if (stage === "FOLLOW_UP" || (Number.isFinite(reminder) && reminder <= now)) {
-    return { bucket: "ACTIONABLE", priority: 2, priorityLabel: "P2 · Relance", reason: "Relance ou rappel arrivé à échéance" };
-  }
-
-  if (stage === "ATTEMPTED_TO_CONTACT") {
-    return { bucket: "ACTIONABLE", priority: 3, priorityLabel: "P3 · Recontact", reason: "Tentative précédente sans conversion" };
-  }
-
-  if (stage === "CONNECTED") {
-    return { bucket: "ACTIONABLE", priority: 4, priorityLabel: "P4 · Contacté", reason: "Contact établi, prochaine action à qualifier" };
-  }
-
-  if (stage === "NEW") {
-    return { bucket: "ACTIONABLE", priority: 5, priorityLabel: "P5 · Nouveau", reason: "Nouveau compte à qualifier" };
-  }
-
-  if (stage === "OPEN") {
-    return { bucket: "ACTIONABLE", priority: 5, priorityLabel: "P5 · À contacter", reason: "Compte qualifié à contacter" };
-  }
-
-  return { bucket: "ACTIONABLE", priority: 5, priorityLabel: "P5 · À contacter", reason: "Compte à contacter" };
+  return { bucket, priorityLabel: "P5 · À contacter", reason: "Compte à contacter", suggestion: "Effectuer le prochain appel" };
 }
 
-export function compareCompanyProspectionPriority(
-  a: { company: Company; stage: CompanyStage },
-  b: { company: Company; stage: CompanyStage },
-  now = Date.now(),
-) {
-  const aDecision = getCompanyProspectionDecision(a.company, a.stage, now);
-  const bDecision = getCompanyProspectionDecision(b.company, b.stage, now);
-  if (aDecision.priority !== bDecision.priority) return aDecision.priority - bDecision.priority;
-
-  const aReminder = dateMs(a.company.properties.qualification_next_action_at || a.company.properties.date_de_rappel || a.company.properties.notes_next_activity_date);
-  const bReminder = dateMs(b.company.properties.qualification_next_action_at || b.company.properties.date_de_rappel || b.company.properties.notes_next_activity_date);
-  const aTime = Number.isFinite(aReminder) ? aReminder : Number.MAX_SAFE_INTEGER;
-  const bTime = Number.isFinite(bReminder) ? bReminder : Number.MAX_SAFE_INTEGER;
-  if (aTime !== bTime) return aTime - bTime;
-
-  const aActivity = dateMs(a.company.properties.qualification_last_activity_at || a.company.properties.hs_last_sales_activity_timestamp || a.company.properties.notes_last_updated);
-  const bActivity = dateMs(b.company.properties.qualification_last_activity_at || b.company.properties.hs_last_sales_activity_timestamp || b.company.properties.notes_last_updated);
-  const aActivityTime = Number.isFinite(aActivity) ? aActivity : 0;
-  const bActivityTime = Number.isFinite(bActivity) ? bActivity : 0;
-  return aActivityTime - bActivityTime;
+function toDate(now: Date | number) {
+  return now instanceof Date ? now : new Date(now);
 }

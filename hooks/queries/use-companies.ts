@@ -3,10 +3,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { fetchAllPagedResults } from "@/lib/fetch-all-paged-results";
 import { queryKeys } from "@/lib/query/query-keys";
+import type { ProspectionSummary } from "@/lib/crm/company-queue";
 
 export type CompanyRecord = {
   id: string;
   properties: Record<string, string | null | undefined>;
+  // Computed by the segment route from the status module (read only). Absent
+  // from the « all companies » list, where the screens read the properties.
+  prospection?: ProspectionSummary;
 };
 
 type CompaniesResult = {

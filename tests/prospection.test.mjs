@@ -98,10 +98,108 @@ test("missing, unknown or differently written statuses", () => {
   assert.equal(readProspection(null).statut, "À contacter");
 });
 
-test("hs_lead_status and statut_de_lappel no longer drive the status", () => {
-  const read = readProspection(company({ hs_lead_status: "CONNECTED", statut_de_lappel: "pas_interesse" }));
-  assert.equal(read.statut, "À contacter");
-  assert.equal(read.motif, null);
+test("hs_lead_status no longer drives the status, nor do call statuses that are not a discard flag", () => {
+  for (const props of [
+    { hs_lead_status: "CONNECTED" },
+    { hs_lead_status: "UNQUALIFIED" },
+    { statut_de_lappel: "nrp" },
+    { statut_de_lappel: "a_une_date_ulterieure" },
+    { statut_de_lappel: "a_rappeler", hs_lead_status: "BAD_TIMING" },
+  ]) {
+    const read = readProspection(company(props));
+    assert.equal(read.statut, "À contacter", JSON.stringify(props));
+    assert.equal(read.motif, null, JSON.stringify(props));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Old discard flags in statut_de_lappel
+// ---------------------------------------------------------------------------
+
+test("an old discard flag reads as « Écarté » when the account has no current status", () => {
+  const cases = [
+    // [statut_prospection, statut_de_lappel, expected motif]
+    [undefined, "pas_interesse", "pas_interesse"],
+    ["", "hors_cible", "hors_cible"],
+    [null, "numero_invalide", "numero_invalide"],
+    ["À travailler", "numero_invalide", "numero_invalide"],
+    ["À prospecter", "pas_interesse", "pas_interesse"],
+    ["Valeur inconnue", "hors_cible", "hors_cible"],
+    // Written differently: label, case, accents, spaces.
+    ["À travailler", "Numéro invalide", "numero_invalide"],
+    ["À travailler", " PAS_INTERESSE ", "pas_interesse"],
+    ["À travailler", "hors cible", "hors_cible"],
+  ];
+  for (const [statut, flag, motif] of cases) {
+    const read = readProspection(company({ statut_prospection: statut, statut_de_lappel: flag }));
+    assert.equal(read.statut, "Écarté", `${statut} + ${flag}`);
+    assert.equal(read.motif, motif, `${statut} + ${flag}`);
+    assert.equal(queueBucket(read, NOW), "ecartes", `${statut} + ${flag}`);
+  }
+});
+
+test("several old flags give the motif of the first in the order pas_interesse, hors_cible, numero_invalide", () => {
+  const motif = flags => readProspection(company({ statut_de_lappel: flags })).motif;
+  assert.equal(motif("pas_interesse;hors_cible"), "pas_interesse");
+  assert.equal(motif("hors_cible;pas_interesse"), "pas_interesse");
+  assert.equal(motif("numero_invalide;hors_cible"), "hors_cible");
+  assert.equal(motif("nrp;numero_invalide"), "numero_invalide");
+});
+
+test("an old flag is matched whole, not as a piece of another value", () => {
+  for (const flag of ["pas_interesse_pour_le_moment", "non_hors_cible", "numero_invalide_2"]) {
+    assert.equal(readProspection(company({ statut_de_lappel: flag })).statut, "À contacter", flag);
+  }
+});
+
+test("a current status wins over an old discard flag", () => {
+  for (const statut of PROSPECTION_STATUSES) {
+    for (const flag of ["pas_interesse", "hors_cible", "numero_invalide"]) {
+      assert.equal(
+        readProspection(company({ statut_prospection: statut, statut_de_lappel: flag })).statut,
+        statut,
+        `${statut} + ${flag}`,
+      );
+    }
+  }
+  // Written differently, still a current status.
+  assert.equal(readProspection(company({ statut_prospection: "  a contacter ", statut_de_lappel: "pas_interesse" })).statut, "À contacter");
+});
+
+test("an old value that reads as another status than « À contacter » is not touched by an old flag", () => {
+  const expected = [
+    ["Tentative", "Tentative"], ["En prospection", "Tentative"], ["Ultérieur", "À relancer"],
+    ["Opportunité", "RDV posé"], ["Démo prévue", "RDV posé"], ["Conversation", "Contact établi"],
+  ];
+  for (const [value, statut] of expected) {
+    assert.equal(readProspection(company({ statut_prospection: value, statut_de_lappel: "pas_interesse" })).statut, statut, value);
+  }
+  // An old value that already reads as « Écarté » keeps its own motif.
+  const lost = readProspection(company({ statut_prospection: "Perdu", statut_de_lappel: "pas_interesse" }));
+  assert.equal(lost.statut, "Écarté");
+  assert.equal(lost.motif, "autre");
+});
+
+test("motif_ecart wins over the motif of an old flag", () => {
+  const read = readProspection(company({ statut_de_lappel: "pas_interesse", motif_ecart: "deja_equipe" }));
+  assert.equal(read.statut, "Écarté");
+  assert.equal(read.motif, "deja_equipe");
+});
+
+test("an account flagged by an old discard can be reactivated, or called, without touching the old field", () => {
+  const props = { statut_prospection: "À travailler", statut_de_lappel: "numero_invalide" };
+  const flagged = readProspection(company(props));
+  assert.equal(flagged.statut, "Écarté");
+
+  const reactivated = applyManualStatus(flagged, { statut: "À contacter" }, NOW);
+  const afterEdit = readProspection(company({ ...props, ...toHubSpotProperties(reactivated) }));
+  assert.equal(afterEdit.statut, "À contacter");
+  assert.equal(afterEdit.motif, null);
+  assert.equal(queueBucket(afterEdit, NOW), "a_appeler");
+
+  const called = applyCallResult(flagged, { resultat: "PAS_DE_REPONSE" }, NOW);
+  const afterCall = readProspection(company({ ...props, ...toHubSpotProperties(called) }));
+  assert.equal(afterCall.statut, "Tentative");
 });
 
 test("motif_ecart wins over the motif of the legacy status, unknown motifs are ignored", () => {
