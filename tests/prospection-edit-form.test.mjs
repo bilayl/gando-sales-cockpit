@@ -69,9 +69,19 @@ test("each status without a field is saved with the status alone", () => {
   assert.deepEqual(check({ statut: "RDV posé" }), { ok: true, payload: { statut: "RDV posé" } });
 });
 
-test("the callback date is optional for the three statuses that take one", () => {
+test("the callback date is optional for the three statuses that take one: empty is sent as null, which clears it", () => {
+  // The route keeps the current date when `rappel` is absent: an empty field has to say « clear it ».
   for (const statut of ["Tentative", "Contact établi", "À relancer"]) {
-    assert.deepEqual(check({ statut }), { ok: true, payload: { statut } }, statut);
+    assert.deepEqual(check({ statut }), { ok: true, payload: { statut, rappel: null } }, statut);
+    assert.deepEqual(check({ statut, rappel: "  " }), { ok: true, payload: { statut, rappel: null } }, `${statut} (blanks)`);
+  }
+});
+
+test("the date is never sent for a status that does not take one", () => {
+  for (const [statut, extra] of [["À contacter", {}], ["RDV posé", {}], ["Écarté", { motif: "hors_cible" }]]) {
+    const result = check({ statut, ...extra });
+    assert.equal(result.ok, true, statut);
+    assert.equal("rappel" in result.payload, false, statut);
   }
 });
 
@@ -115,7 +125,7 @@ test("Écarté accepts each of the seven reasons", () => {
 });
 
 test("a reason typed for another status is not sent", () => {
-  assert.deepEqual(check({ statut: "Tentative", motif: "hors_cible" }), { ok: true, payload: { statut: "Tentative" } });
+  assert.deepEqual(check({ statut: "Tentative", motif: "hors_cible" }), { ok: true, payload: { statut: "Tentative", rappel: null } });
 });
 
 test("the note is trimmed and only sent when there is one", () => {

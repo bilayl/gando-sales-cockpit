@@ -32,7 +32,10 @@ export type ProspectionEditValues = {
 // Body of POST /api/companies/{id}/status in edit mode. Only the fields the status uses.
 export type ProspectionEditPayload = {
   statut: ProspectionStatus;
-  rappel?: string;  // ISO instant: « Tentative », « Contact établi » and « À relancer » only
+  // « Tentative », « Contact établi » and « À relancer » only. An ISO instant
+  // sets the date; null clears it. The route keeps the current date when the
+  // field is absent, so an empty date field must be sent as null.
+  rappel?: string | null;
   motif?: string;   // « Écarté » only
   note?: string;
 };
@@ -109,7 +112,7 @@ export function checkProspectionEdit(values: ProspectionEditValues, now: Date): 
   }
 
   const payload: ProspectionEditPayload = { statut };
-  if (rappel) payload.rappel = rappel;
+  if (fields.rappel) payload.rappel = rappel; // null when the field is empty: clears the date
   if (fields.motif) payload.motif = values.motif.trim();
   const note = values.note.trim();
   if (note) payload.note = note;

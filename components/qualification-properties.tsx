@@ -260,13 +260,22 @@ export function QualificationProperties({ kind, properties, fallbackProperties =
   // The status of a company goes through the status route, never through the properties.
   async function saveCompanyStatus(payload: ProspectionEditPayload) {
     if (!selfId) throw new Error("Identifiant HubSpot introuvable.");
-    await saveStatus.mutateAsync({ companyId: String(selfId), payload });
-    // What the status now says. The attempts are the route's business: left as they are.
-    const changed: CRMProperties = {
-      statut_prospection: payload.statut,
-      date_de_rappel: payload.rappel ?? "",
-      motif_ecart: payload.statut === "Écarté" ? payload.motif ?? "" : "",
-    };
+    const saved = await saveStatus.mutateAsync({ companyId: String(selfId), payload });
+    // What the route says the company is now (rules applied: a date kept or cleared,
+    // attempts reset for some statuses). Our own payload only if it sent nothing back.
+    const company = saved?.company;
+    const changed: CRMProperties = company
+      ? {
+          statut_prospection: company.statut ?? payload.statut,
+          date_de_rappel: company.rappel ?? "",
+          motif_ecart: company.motif ?? "",
+          ...(typeof company.tentatives === "number" ? { nb_tentatives: String(company.tentatives) } : {}),
+        }
+      : {
+          statut_prospection: payload.statut,
+          date_de_rappel: payload.rappel ?? "",
+          motif_ecart: payload.statut === "Écarté" ? payload.motif ?? "" : "",
+        };
     setSelf(current => ({ ...current, ...changed }));
     onProspectionSaved?.(changed);
     toast.success("Statut prospection mis à jour dans HubSpot.");
