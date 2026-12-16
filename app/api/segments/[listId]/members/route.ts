@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hubspotJsonWithServiceFallback } from "@/lib/hubspot-service-fallback";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { mergeWithFreshProspection, summarizeProspection } from "@/lib/crm/company-queue";
+import { readProspection } from "@/lib/crm/prospection";
+import { companiesWithWonDeal } from "@/lib/crm/won-deals";
 
 const contactProps = ["firstname","lastname","email","phone","mobilephone","company","jobtitle","hubspot_owner_id","statut_prospection","resultat_prospection","statut_de_lappel","date_prochaine_relance","minari_call_count","referly_call_outcome","referly_reason_to_reach_out","state","city","country","zip","hs_last_sales_activity_timestamp","notes_last_contacted","hs_object_source_label","createdate"];
 
@@ -8,6 +11,7 @@ const companyProps = [
   "name","domain","phone","website","zip","city","state","country","industry","description","hubspot_owner_id",
   "num_associated_contacts","num_associated_deals","hs_lead_status","lifecyclestage","statut_de_lappel","date_de_rappel","statut_prospection",
   "notes_next_activity_date","notes_last_updated","hs_last_sales_activity_timestamp","hs_object_source_label","createdate",
+  "motif_ecart","nb_tentatives",
 ];
 
 const QUALIFICATION_COLUMNS = [
@@ -33,32 +37,14 @@ function qualificationProperties(row: any) {
   };
 }
 
-function freshProspectionStatus(properties: Record<string, unknown>) {
-  const explicit = String(properties?.statut_prospection || "").trim();
-  const genericExplicit = ["À travailler", "À contacter", "À prospecter", "En prospection", ""].includes(explicit);
-
-  if (String(properties?.lifecyclestage || "").toLowerCase() === "customer") return "Gagné";
-  if (!genericExplicit) return explicit;
-
-  const leadStatus = String(properties?.hs_lead_status || "");
-  if (leadStatus === "UNQUALIFIED") return "Perdu";
-  if (leadStatus === "OPEN_DEAL") return "Opportunité";
-  if (leadStatus === "CONNECTED") return "Contact établi";
-  if (leadStatus === "ATTEMPTED_TO_CONTACT") return "Tentative";
-  if (leadStatus === "BAD_TIMING") {
-    return properties?.statut_de_lappel === "a_une_date_ulterieure" ? "Ultérieur" : "À relancer";
-  }
-
-  const callStatus = String(properties?.statut_de_lappel || "").toLowerCase().split(";").map(item => item.trim()).filter(Boolean).at(-1) || "";
-  if (callStatus === "nrp") return "Tentative";
-  if (["a_rappeler", "occupe", "interesse_mais", "en_attente_decision"].includes(callStatus)) return "À relancer";
-  if (callStatus === "a_une_date_ulterieure") return "Ultérieur";
-  if (callStatus === "interesse") return "Contact établi";
-  if (callStatus === "pas_interesse") return "Pas intéressé";
-  if (["hors_cible", "numero_invalide"].includes(callStatus)) return "Perdu";
-
-  if (leadStatus === "OPEN" || leadStatus === "NEW") return "À contacter";
-  return explicit || undefined;
+// The local columns the status module reads (they are fresher than HubSpot's copy).
+function pickQualification(row: any) {
+  return {
+    qualification_next_action_at: row?.qualification_next_action_at,
+    qualification_source: row?.qualification_source,
+    qualification_status: row?.qualification_status,
+    prospecting_status: row?.prospecting_status,
+  };
 }
 
 type AssociatedContactPhone = {
@@ -131,7 +117,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const ids = (memberships.results ?? []).map((r: { recordId: string }) => String(r.recordId));
     if (!ids.length) return NextResponse.json({ results: [], total: memberships.total ?? 0, paging: memberships.paging ?? null });
 
-    const select = objectTypeId === "0-2" ? `hubspot_id,raw_data,${QUALIFICATION_COLUMNS.join(",")}` : "hubspot_id,raw_data";
+    const select = objectTypeId === "0-2" ? `id,hubspot_id,raw_data,${QUALIFICATION_COLUMNS.join(",")}` : "hubspot_id,raw_data";
     const { data, error } = await getSupabaseAdmin()
       .from(objectPath)
       .select(select)
@@ -147,28 +133,32 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const associatedPhones = objectTypeId === "0-2" ? await associatedContactPhones(ids) : new Map<string, AssociatedContactPhone>();
 
     if (objectTypeId === "0-2") {
+      const cockpitIds = ids.map((id: string) => (byId.get(id) as any)?.id).filter(Boolean).map(String);
+      const wonDealCompanies = await companiesWithWonDeal(cockpitIds);
       const results = ids.map((id: string) => {
         const local: any = byId.get(id);
-        const freshProperties = (freshById.get(id) ?? {}) as Record<string, unknown>;
+        const fresh = freshById.get(id) as Record<string, unknown> | undefined;
         const localQualification = qualificationProperties(local);
-        const freshStatus = freshProspectionStatus(freshProperties);
         const associatedContact = associatedPhones.get(id);
-        const companyPhone = String(freshProperties.phone || local?.raw_data?.properties?.phone || "").trim();
+        const companyPhone = String(fresh?.phone || local?.raw_data?.properties?.phone || "").trim();
         const effectivePhone = companyPhone || associatedContact?.phone || "";
+        // HubSpot is the source of truth for the prospection fields: a field it
+        // returns empty is not refilled from the Cockpit cache.
+        const merged = mergeWithFreshProspection({ ...(local?.raw_data?.properties ?? {}), ...localQualification }, fresh);
+        const prospection = readProspection({ properties: merged, ...pickQualification(local) }, {
+          hasWonDeal: Boolean(local?.id) && wonDealCompanies.has(String(local.id)),
+        });
         return {
           id,
+          prospection: summarizeProspection(prospection),
           properties: {
-            ...(local?.raw_data?.properties ?? {}),
-            ...localQualification,
-            ...freshProperties,
+            ...merged,
             phone: effectivePhone || undefined,
             associated_contact_phone: associatedContact?.phone,
             associated_contact_name: associatedContact?.name,
             phone_source: companyPhone ? "company" : associatedContact?.phone ? "associated_contact" : undefined,
-            qualification_status: freshStatus || localQualification.qualification_status,
-            prospecting_status: freshStatus || localQualification.qualification_status,
-            qualification_last_call_status: freshProperties.statut_de_lappel
-              ? String(freshProperties.statut_de_lappel)
+            qualification_last_call_status: fresh?.statut_de_lappel
+              ? String(fresh.statut_de_lappel)
               : localQualification.qualification_last_call_status,
           },
         };

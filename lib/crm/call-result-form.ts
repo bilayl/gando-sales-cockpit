@@ -11,7 +11,6 @@
 import {
   ProspectionRuleError,
   applyCallResult,
-  queueBucket,
   readProspection,
   type CallResult,
   type CompanyRecord,
@@ -269,15 +268,4 @@ export function defaultContactId(
 function lastDigits(value: string | null | undefined): string {
   const digits = String(value ?? "").replace(/\D/g, "");
   return digits.length >= 9 ? digits.slice(-9) : "";
-}
-
-// ---------------------------------------------------------------------------
-// Session queue
-// ---------------------------------------------------------------------------
-
-// « RDV posé » and « Écarté » accounts leave the call queue. The queue still
-// reads the old stages, which do not know these two statuses.
-export function isClosedForCalling(company: CompanyRecord | null | undefined, now: Date): boolean {
-  const bucket = queueBucket(readProspection(company), now);
-  return bucket === "rdv_poses" || bucket === "ecartes";
 }
