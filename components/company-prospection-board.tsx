@@ -6,10 +6,13 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CompanyLaterFollowupDialog, type LaterFollowupPayload } from "@/components/company-later-followup-dialog";
-import { getCompanyProspectionDecision, type CompanyStage } from "@/lib/company-prospection-priority";
+import { describeProspection } from "@/lib/company-prospection-priority";
+import { companyProspection } from "@/lib/crm/company-queue";
 import { formatDate } from "@/lib/utils";
 
-export type { CompanyStage } from "@/lib/company-prospection-priority";
+// Columns of the Pipeline board, kept until the board is removed (GAN-1998).
+// The call queue does not read them: it comes from lib/crm/prospection.ts.
+export type CompanyStage = "NEW" | "OPEN" | "ATTEMPTED_TO_CONTACT" | "CONNECTED" | "FOLLOW_UP" | "LATER" | "DEMO_SCHEDULED" | "OPEN_DEAL" | "WON" | "NOT_INTERESTED" | "LOST";
 
 type Company = { id: string; properties: Record<string, string | null | undefined> };
 
@@ -187,7 +190,7 @@ export function CompanyProspectionBoard({ companies, ownerNames, loading, onOpen
                   {cards.map(company => {
                     const p = company.properties;
                     const stage = deriveCompanyStage(company);
-                    const decision = getCompanyProspectionDecision(company, stage);
+                    const decision = describeProspection(companyProspection(company));
                     const contacts = Number(p.qualification_contacts_count || p.num_associated_contacts || 0);
                     const deals = Number(p.qualification_deals_count || p.num_associated_deals || 0);
                     const overdue = Number(p.qualification_overdue_tasks || 0);

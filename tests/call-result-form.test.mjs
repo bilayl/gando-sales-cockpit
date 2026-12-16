@@ -35,7 +35,6 @@ const {
   savedMessage,
   contactLabel,
   defaultContactId,
-  isClosedForCalling,
 } = await import(pathToFileURL(join(dir, "call-result-form.mjs")).href);
 const { CALL_RESULTS, DISCARD_REASONS } = await import(pathToFileURL(join(dir, "prospection.mjs")).href);
 
@@ -242,22 +241,4 @@ test("contact preselected: the only one, the called one, the dialled one, else n
   assert.equal(defaultContactId([yann, gwen], null, "+33 2 40 55 01 36"), "12");
   assert.equal(defaultContactId([yann, gwen], null, null), "", "no way to tell: the user chooses");
   assert.equal(defaultContactId([yann, gwen], null, "123"), "", "too short to match");
-});
-
-// ---------------------------------------------------------------------------
-// Call queue
-// ---------------------------------------------------------------------------
-
-test("« RDV posé » and « Écarté » accounts leave the call queue", () => {
-  for (const statut_prospection of ["RDV posé", "Écarté", "Pas intéressé", "Perdu", "Démo prévue", "Opportunité"]) {
-    assert.equal(isClosedForCalling(company({ statut_prospection }), NOW), true, statut_prospection);
-  }
-});
-
-test("other accounts stay in the queue, whatever their callback date", () => {
-  assert.equal(isClosedForCalling(company(), NOW), false);
-  for (const statut_prospection of ["À contacter", "Tentative", "Contact établi", "À relancer"]) {
-    assert.equal(isClosedForCalling(company({ statut_prospection, date_de_rappel: "2027-01-05T08:00:00Z" }), NOW), false, statut_prospection);
-  }
-  assert.equal(isClosedForCalling(null, NOW), false);
 });

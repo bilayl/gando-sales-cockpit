@@ -108,13 +108,15 @@ export function AppSidebar({
   const pathname = usePathname();
   const { state: sidebarState, toggleSidebar } = useSidebar();
 
+  // GAN-2005 : trois entrées masquées pour tous les rôles. Les écrans restent joignables par leur
+  // adresse ; leur code est supprimé dans l'epic GAN-1998.
   const primary: NavItem[] = [
     { href: "/today", label: "Accueil", icon: Home },
-    { href: "/sdr", label: "Ma journée SDR", icon: CalendarClock },
+    { href: "/sdr", label: "Ma journée SDR", icon: CalendarClock, visible: false },
     { href: "/prospection", label: "Prospection", icon: PhoneCall },
     { href: "/contacts", label: "Contacts", icon: ContactRound },
-    { href: "/relances", label: "Relances", icon: AlarmClock },
-    { href: "/assistant-ia", label: "Assistant IA", icon: Bot },
+    { href: "/relances", label: "Relances", icon: AlarmClock, visible: false },
+    { href: "/assistant-ia", label: "Assistant IA", icon: Bot, visible: false },
     { href: "/phone", label: "Appels", icon: Headphones },
     { href: "/phone/stats", label: "Statistiques d’appels", icon: BarChart3 },
     { href: "/agenda", label: "Agenda", icon: CalendarDays },
