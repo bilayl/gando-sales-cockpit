@@ -15,7 +15,7 @@ export type SavedCallResult = {
 
 // One request to POST /api/companies/{id}/status. A call result sends
 // { resultat, … }, an edit of the status from the company page sends { statut, … }.
-async function postStatus(
+export async function postStatus(
   companyId: string,
   payload: CallResultPayload | ProspectionEditPayload,
   messages: { network: string; failure: string },
@@ -36,7 +36,7 @@ async function postStatus(
 }
 
 // The segment queue and the company page read fresh data after a save.
-function useRefreshAfterSave() {
+export function useRefreshAfterSave() {
   const queryClient = useQueryClient();
   return async () => {
     await Promise.all([

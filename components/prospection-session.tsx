@@ -25,6 +25,7 @@ import {
 import { toast } from "sonner";
 import { CallObjectionCoachPanel } from "@/components/call-objection-coach-panel";
 import { CallResultDialog } from "@/components/call-result-dialog";
+import { MeetingBookedDialog } from "@/components/meeting-booked-dialog";
 import { PostCallEmailButton } from "@/components/post-call-email-button";
 import { QualificationProperties } from "@/components/qualification-properties";
 import { Badge } from "@/components/ui/badge";
@@ -37,6 +38,7 @@ import { getSessionCallTimeForProperties } from "@/lib/call-timing";
 import { previewReminder, savedMessage, type CallResultPayload, type ContactRecord } from "@/lib/crm/call-result-form";
 import { CALL_RESULTS, compareForQueue, queueBucket } from "@/lib/crm/prospection";
 import { useProspectionSessionData, type ProspectionTaskSummary as TaskSummary } from "@/hooks/queries/use-prospection-session";
+import { useBookMeeting } from "@/hooks/use-book-meeting";
 import { useSaveCallResult } from "@/hooks/use-save-call-result";
 import { useProspectionStore } from "@/stores/prospection-store";
 
@@ -47,6 +49,19 @@ type Props = {
   onOpenChange: (open: boolean) => void;
   companies: Company[];
   onOpenCompany: (companyId: string) => void;
+  // The segment the session was started on; empty on « Toutes les entreprises ».
+  // « RDV posé » books the meeting in the pipeline of that segment.
+  segmentId?: string;
+  segmentName?: string;
+};
+
+// The company a « Rendez-vous posé » window was opened for. It is kept as it was at the
+// opening: the queue can move on (the call window closes at 19:00) while the window is open.
+type MeetingTarget = {
+  company: Company;
+  calledContactId: string | null;
+  calledPhone: string;
+  note: string;
 };
 
 function taskRank(summary?: TaskSummary) {
@@ -306,7 +321,7 @@ function CompanyProfilePanel({
   );
 }
 
-export function ProspectionSession({ open, onOpenChange, companies, onOpenCompany }: Props) {
+export function ProspectionSession({ open, onOpenChange, companies, onOpenCompany, segmentId, segmentName }: Props) {
   const index = useProspectionStore(state => state.currentLeadIndex);
   const setIndex = useProspectionStore(state => state.setCurrentLeadIndex);
   const startGlobalSession = useProspectionStore(state => state.startSession);
@@ -315,6 +330,9 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
 
   const [done, setDone] = useState<Set<string>>(new Set());
   const [finishOpen, setFinishOpen] = useState(false);
+  const [meetingOpen, setMeetingOpen] = useState(false);
+  // Kept after the window closes, so its content does not change while it fades out.
+  const [meetingTarget, setMeetingTarget] = useState<MeetingTarget | null>(null);
   const [phonePanelOpen, setPhonePanelOpen] = useState(false);
   const [loadedContacts, setLoadedContacts] = useState<{ companyId: string; contacts: ContactRecord[] } | null>(null);
   const [evaluationTime, setEvaluationTime] = useState(Date.now);
@@ -360,6 +378,7 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
     setIndex(0);
     setDone(new Set());
     setFinishOpen(false);
+    setMeetingOpen(false);
     setEvaluationTime(Date.now());
     startGlobalSession();
   }, [open, resetGlobalSession, setIndex, startGlobalSession]);
@@ -403,10 +422,11 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   }, [current?.company.id, open, setSelectedCompanyId]);
 
   const saveResult = useSaveCallResult();
+  const bookMeeting = useBookMeeting();
 
-  function advanceAfterOutcome() {
-    if (!current) return;
-    setDone(previous => new Set(previous).add(current.company.id));
+  function advanceAfterOutcome(companyId = current?.company.id) {
+    if (!companyId) return;
+    setDone(previous => new Set(previous).add(companyId));
     setIndex(0);
   }
 
@@ -438,6 +458,20 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
   const p = current?.company.properties || {};
   const task = current?.summary?.nextTask || null;
   const currentPhone = String(task?.sourceContactPhone || p.phone || "").trim();
+
+  // « RDV posé » : the end-of-call window stays open under the meeting window, and
+  // nothing is written until the deal exists.
+  function openMeeting(payload: CallResultPayload) {
+    if (!current) return;
+    setMeetingTarget({
+      company: current.company,
+      calledContactId: task?.sourceContactId ?? null,
+      calledPhone: currentPhone,
+      note: payload.note ?? "",
+    });
+    setMeetingOpen(true);
+  }
+  const meetingContacts = loadedContacts && loadedContacts.companyId === meetingTarget?.company.id ? loadedContacts.contacts : null;
   const currentTiming = getSessionCallTimeForProperties({ ...p, phone: currentPhone }, new Date(evaluationTime));
   const currentReminder = current?.state.rappel ?? null;
   const currentContacts = loadedContacts && loadedContacts.companyId === current?.company.id ? loadedContacts.contacts : null;
@@ -544,6 +578,25 @@ export function ProspectionSession({ open, onOpenChange, companies, onOpenCompan
         calledContactId={task?.sourceContactId}
         calledPhone={currentPhone}
         onSave={saveOutcome}
+        onBookMeeting={openMeeting}
+      />
+      <MeetingBookedDialog
+        open={meetingOpen}
+        onOpenChange={setMeetingOpen}
+        company={meetingTarget?.company ?? null}
+        contacts={meetingContacts}
+        calledContactId={meetingTarget?.calledContactId}
+        calledPhone={meetingTarget?.calledPhone}
+        initialNote={meetingTarget?.note}
+        segmentId={segmentId}
+        segmentName={segmentName}
+        onBook={bookMeeting}
+        onBooked={() => {
+          const companyId = meetingTarget?.company.id;
+          setMeetingOpen(false);
+          setFinishOpen(false);
+          advanceAfterOutcome(companyId);
+        }}
       />
     </>
   );
