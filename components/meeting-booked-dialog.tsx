@@ -16,6 +16,7 @@ import {
   emptyMeetingForm,
   meetingConfirmation,
   meetingContactLabel,
+  meetingNoteMaxLength,
   parisToday,
   type MeetingBooked,
   type MeetingBooking,
@@ -146,6 +147,9 @@ function MeetingForm({
   };
   const dateMessage = messageOf("date");
   const timeMessage = messageOf("time");
+  const noteMessage = messageOf("note");
+  // La limite de la route moins le préfixe « RDV le … avec <contact>. » du contact choisi.
+  const noteMaxLength = meetingNoteMaxLength(contacts?.find(contact => String(contact.id) === values.contactId) ?? null);
   const noContact = contacts !== null && contacts.length === 0;
   const pipelineError = pipelinesQuery.error instanceof Error ? pipelinesQuery.error.message : "";
 
@@ -277,10 +281,14 @@ function MeetingForm({
           id="meeting-note"
           rows={3}
           value={values.note}
+          maxLength={noteMaxLength}
           disabled={saving}
+          aria-invalid={Boolean(noteMessage)}
+          aria-describedby={noteMessage ? "meeting-note-message" : undefined}
           onChange={event => update({ note: event.target.value })}
           className="flex min-h-[72px] w-full resize-none rounded-md border border-input bg-card px-3 py-2 text-base! md:text-sm! shadow-sm transition-colors hover:border-muted-foreground/35 focus-visible:border-primary/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/15 disabled:cursor-not-allowed disabled:opacity-50"
         />
+        {noteMessage ? <p id="meeting-note-message" role="alert" className="mt-1.5 text-xs text-destructive">{noteMessage}</p> : null}
       </div>
 
       {pipelineChoice ? (

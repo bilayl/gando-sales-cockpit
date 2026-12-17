@@ -16,6 +16,7 @@ import {
 import { queryKeys } from "@/lib/query/query-keys";
 
 const NETWORK_MESSAGE = "Connexion impossible : le rendez-vous n’est pas enregistré. Vérifiez votre réseau, puis réessayez.";
+const STATUS_NETWORK_MESSAGE = "Connexion impossible. Vérifiez votre réseau.";
 
 // Un appel JSON. Une réponse en erreur donne le message de la route.
 async function requestJson(url: string, init: RequestInit, failure: string): Promise<{ body: unknown; status: number }> {
@@ -56,10 +57,14 @@ const meetingApi: MeetingApi = {
     return readDealOutcome(body, status);
   },
 
+  // À cette étape la transaction existe déjà : bookMeeting garde son texte
+  // (« Transaction créée, mais… ») et y ajoute seulement la raison de la route.
+  // Pas de texte générique ici, il ferait doublon ; et un réseau coupé ne dit pas
+  // que le rendez-vous n'est pas enregistré, puisque la transaction l'est.
   saveStatus(companyId, payload) {
     return postStatus(companyId, payload, {
-      network: NETWORK_MESSAGE,
-      failure: "Impossible d’enregistrer le résultat de l’appel",
+      network: STATUS_NETWORK_MESSAGE,
+      failure: "",
     });
   },
 };

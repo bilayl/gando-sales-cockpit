@@ -28,7 +28,7 @@ export type MeetingFormValues = {
   note: string;
 };
 
-export type MeetingField = "date" | "time" | "contact" | "pipeline";
+export type MeetingField = "date" | "time" | "contact" | "pipeline" | "note";
 
 // Un message sous un champ. `waiting` : le champ attend seulement sa valeur
 // (message neutre) ; sinon l'utilisateur a saisi une valeur refusée (message rouge).
@@ -166,6 +166,20 @@ export function meetingStatusNote(date: string, time: string, contact: ContactRe
   return typed ? `${base} ${typed}` : base;
 }
 
+// La route du résultat d'appel refuse une note de plus de 20 000 caractères
+// (MAX_NOTE_LENGTH de lib/crm/status-change.ts : un test garde les deux valeurs égales).
+export const MAX_STATUS_NOTE_LENGTH = 20000;
+export const NOTE_TOO_LONG_MESSAGE = "La note est trop longue.";
+
+// Ce que l'utilisateur peut encore taper : la limite de la route moins le préfixe
+// « RDV le 17/12/2026 à 14:00 avec Yann Le Goff (Gérant). » et l'espace qui suit.
+// La date et l'heure ont toujours la même longueur (jj/mm/aaaa, hh:mm) : seuls le
+// contact choisi et son poste font varier le préfixe.
+export function meetingNoteMaxLength(contact: ContactRecord | null): number {
+  const prefix = meetingStatusNote("2000-01-01", "00:00", contact, "");
+  return Math.max(0, MAX_STATUS_NOTE_LENGTH - prefix.length - 1);
+}
+
 export function checkMeetingForm(values: MeetingFormValues, context: MeetingContext, now: Date): MeetingCheck {
   const errors: Partial<Record<MeetingField, MeetingFieldError>> = {};
   const date = values.date.trim();
@@ -216,8 +230,13 @@ export function checkMeetingForm(values: MeetingFormValues, context: MeetingCont
     }
   }
 
+  // La note envoyée avec le résultat d'appel doit passer la route : la limite du champ
+  // suit le contact choisi, mais un contact changé après coup peut allonger le préfixe.
+  const statusNote = contact === null ? "" : meetingStatusNote(date, time, contact, values.note);
+  if (statusNote.length > MAX_STATUS_NOTE_LENGTH) errors.note = { message: NOTE_TOO_LONG_MESSAGE, waiting: false };
+
   if (Object.keys(errors).length > 0 || startAt === null || contact === null) return { ok: false, errors };
-  return { ok: true, startAt, contact, pipeline, statusNote: meetingStatusNote(date, time, contact, values.note) };
+  return { ok: true, startAt, contact, pipeline, statusNote };
 }
 
 // ---------------------------------------------------------------------------
@@ -332,6 +351,15 @@ function messageOf(reason: unknown, fallback: string): string {
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
+// Le message quand la transaction existe mais que le résultat d'appel n'a pas été
+// enregistré : le texte habituel, suivi de la raison donnée par la route quand elle en donne une
+// (session expirée, erreur HubSpot, note refusée…).
+export function statusAfterDealMessage(reason: unknown): string {
+  const detail = messageOf(reason, "").trim();
+  if (!detail) return STATUS_AFTER_DEAL_MESSAGE;
+  return `${STATUS_AFTER_DEAL_MESSAGE} ${/[.!?…]$/.test(detail) ? detail : `${detail}.`}`;
+}
+
 // Pose le rendez-vous : pipeline du segment (si besoin), transaction, résultat d'appel.
 // Rien n'est enregistré avant la transaction : si elle échoue, la fenêtre peut
 // être rouverte telle quelle. Le cache des pipelines de segment (clé : listId)
@@ -372,8 +400,8 @@ export async function bookMeeting(
       contactId: booking.contactId,
       note: booking.statusNote,
     });
-  } catch {
-    throw new MeetingStepError("status", STATUS_AFTER_DEAL_MESSAGE, deal);
+  } catch (reason) {
+    throw new MeetingStepError("status", statusAfterDealMessage(reason), deal);
   }
 
   return { created: deal.created, pipelineName: deal.pipelineName || pipeline.name, dealId: deal.dealId };

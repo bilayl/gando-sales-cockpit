@@ -40,6 +40,10 @@ const {
   MeetingStepError,
   NO_CONTACT_MESSAGE,
   STATUS_AFTER_DEAL_MESSAGE,
+  statusAfterDealMessage,
+  MAX_STATUS_NOTE_LENGTH,
+  NOTE_TOO_LONG_MESSAGE,
+  meetingNoteMaxLength,
 } = await import(pathToFileURL(join(dir, "meeting-booked.mjs")).href);
 
 const YANN = { id: "11", properties: { firstname: "Yann", lastname: "Le Goff", jobtitle: "Gérant", mobilephone: "+33 6 55 55 01 58" } };
@@ -348,12 +352,42 @@ test("a deal created but a call result not saved says so, and keeps the deal", a
   await assert.rejects(bookMeeting(SEGMENT_BOOKING, api), error => {
     assert.ok(error instanceof MeetingStepError);
     assert.equal(error.step, "status");
-    assert.equal(error.message, STATUS_AFTER_DEAL_MESSAGE);
-    assert.equal(error.message, "Transaction créée, mais le résultat de l’appel n’est pas enregistré. Réessayez.");
+    assert.ok(error.message.startsWith(STATUS_AFTER_DEAL_MESSAGE), "the usual text is kept");
+    assert.equal(STATUS_AFTER_DEAL_MESSAGE, "Transaction créée, mais le résultat de l’appel n’est pas enregistré. Réessayez.");
+    assert.equal(error.message, `${STATUS_AFTER_DEAL_MESSAGE} boom.`, "the message of the route follows");
     assert.equal(error.deal.created, true);
     return true;
   });
   assert.deepEqual(calls.map(call => call[0]), ["pipeline", "deal", "status"]);
+});
+
+test("the message of the status route is added to the usual text, whatever the cause", () => {
+  assert.equal(statusAfterDealMessage(new Error("Votre session a expiré.")), `${STATUS_AFTER_DEAL_MESSAGE} Votre session a expiré.`);
+  // A sentence without a final point gets one; an existing ending is not doubled.
+  assert.equal(statusAfterDealMessage(new Error("La note est trop longue")), `${STATUS_AFTER_DEAL_MESSAGE} La note est trop longue.`);
+  for (const ending of ["!", "?", "…"]) {
+    assert.equal(statusAfterDealMessage(new Error(`Refusé${ending}`)), `${STATUS_AFTER_DEAL_MESSAGE} Refusé${ending}`);
+  }
+  assert.equal(statusAfterDealMessage(new Error("  Connexion impossible. Vérifiez votre réseau.  ")), `${STATUS_AFTER_DEAL_MESSAGE} Connexion impossible. Vérifiez votre réseau.`);
+});
+
+test("without a message from the route the usual text stays alone", () => {
+  assert.equal(statusAfterDealMessage(new Error("")), STATUS_AFTER_DEAL_MESSAGE);
+  assert.equal(statusAfterDealMessage(new Error("   ")), STATUS_AFTER_DEAL_MESSAGE);
+  assert.equal(statusAfterDealMessage("texte"), STATUS_AFTER_DEAL_MESSAGE);
+  assert.equal(statusAfterDealMessage(undefined), STATUS_AFTER_DEAL_MESSAGE);
+  assert.equal(statusAfterDealMessage(null), STATUS_AFTER_DEAL_MESSAGE);
+});
+
+test("a call result refused after the deal gives the reason, and the deal is still reported", async () => {
+  const { api } = fakeApi({ failures: { status: "Votre session a expiré." } });
+  await assert.rejects(bookMeeting(SEGMENT_BOOKING, api), error => {
+    assert.ok(error instanceof MeetingStepError);
+    assert.equal(error.step, "status");
+    assert.equal(error.message, `${STATUS_AFTER_DEAL_MESSAGE} Votre session a expiré.`);
+    assert.equal(error.deal.dealId, "d1");
+    return true;
+  });
 });
 
 test("the retry asks the deal route again, which answers with the deal that exists", async () => {
@@ -375,4 +409,66 @@ test("the confirmation names the pipeline for a new deal, the company for an exi
   assert.equal(meetingConfirmation({ created: true, pipelineName: "" }, "Atlantic Location"), "Transaction créée. Réservez le créneau dans Brevo.");
   assert.equal(meetingConfirmation({ created: false, pipelineName: "Loueurs Ouest" }, "Atlantic Location"), "Rendez-vous rattaché à la transaction ouverte de Atlantic Location.");
   assert.equal(meetingConfirmation({ created: false, pipelineName: "" }, ""), "Rendez-vous rattaché à la transaction ouverte de l’entreprise.");
+});
+
+// ---------------------------------------------------------------------------
+// The note and the limit of the call result route
+// ---------------------------------------------------------------------------
+
+test("the limit of the note is the one of the status route", () => {
+  const source = readFileSync(new URL("../lib/crm/status-change.ts", import.meta.url), "utf8");
+  const match = source.match(/const MAX_NOTE_LENGTH = (\d+);/);
+  assert.ok(match, "MAX_NOTE_LENGTH is no longer in lib/crm/status-change.ts: update this test");
+  assert.equal(MAX_STATUS_NOTE_LENGTH, Number(match[1]));
+});
+
+test("the room left to the note is the limit minus the « RDV le … » prefix and its space", () => {
+  const prefix = meetingStatusNote("2026-12-17", "14:00", YANN, "");
+  assert.equal(meetingNoteMaxLength(YANN), MAX_STATUS_NOTE_LENGTH - prefix.length - 1);
+  // The prefix grows with the contact and its job title; without a contact it is shorter.
+  assert.ok(meetingNoteMaxLength(GWEN) < meetingNoteMaxLength(NO_TITLE));
+  assert.ok(meetingNoteMaxLength(null) > meetingNoteMaxLength(NO_TITLE));
+  assert.equal(meetingNoteMaxLength(null), MAX_STATUS_NOTE_LENGTH - "RDV le 17/12/2026 à 14:00.".length - 1);
+});
+
+test("a note filling all the room left is accepted and the whole note fits the route", () => {
+  const room = meetingNoteMaxLength(YANN);
+  const check = checkMeetingForm(valid({ note: "a".repeat(room) }), SEGMENT_CONTEXT, NOW);
+  assert.equal(check.ok, true);
+  assert.equal(check.statusNote.length, MAX_STATUS_NOTE_LENGTH);
+});
+
+test("one character more than the room left is refused, with a message under the note", () => {
+  const room = meetingNoteMaxLength(YANN);
+  const check = checkMeetingForm(valid({ note: "a".repeat(room + 1) }), SEGMENT_CONTEXT, NOW);
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.errors, { note: { message: NOTE_TOO_LONG_MESSAGE, waiting: false } });
+  assert.equal(NOTE_TOO_LONG_MESSAGE, "La note est trop longue.");
+});
+
+test("a contact changed after the note was typed can make it too long: refused too, not sent", () => {
+  const room = meetingNoteMaxLength(GWEN);
+  const note = "a".repeat(room);
+  assert.equal(checkMeetingForm(valid({ note, contactId: "12" }), SEGMENT_CONTEXT, NOW).ok, true);
+  // Yann's prefix is shorter than Gwenaëlle's: the same note still fits ; with a longer
+  // contact than the one the room was computed for, it no longer does.
+  const longName = { id: "15", properties: { firstname: "Jean-Baptiste-Alexandre", lastname: "de Montmorency-Lacroix", jobtitle: "Directeur général adjoint en charge du développement" } };
+  const check = checkMeetingForm(valid({ note, contactId: "15" }), { ...SEGMENT_CONTEXT, contacts: [YANN, GWEN, longName] }, NOW);
+  assert.equal(check.ok, false);
+  assert.equal(check.errors.note.message, NOTE_TOO_LONG_MESSAGE);
+});
+
+test("the note typed is trimmed by the route: spaces around do not count against the limit", () => {
+  const room = meetingNoteMaxLength(YANN);
+  const check = checkMeetingForm(valid({ note: `   ${"a".repeat(room - 3)}   ` }), SEGMENT_CONTEXT, NOW);
+  assert.equal(check.ok, true);
+  assert.ok(check.statusNote.length <= MAX_STATUS_NOTE_LENGTH);
+});
+
+test("an ordinary note never shows the note error", () => {
+  const check = checkMeetingForm(valid({ note: "Veut voir la démo" }), SEGMENT_CONTEXT, NOW);
+  assert.equal(check.ok, true);
+  const bad = checkMeetingForm(valid({ date: "", note: "Veut voir la démo" }), SEGMENT_CONTEXT, NOW);
+  assert.equal(bad.ok, false);
+  assert.equal("note" in bad.errors, false);
 });
