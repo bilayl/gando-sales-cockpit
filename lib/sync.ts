@@ -16,7 +16,7 @@ export const CONTACT_PROPERTIES = [
   "suite","taille_de_flo","hs_country_region_code","solution_paiement_reservation",
 ];
 
-const DEAL_PROPERTIES = ["dealname","amount","pipeline","dealstage","associatedcompanyid","hubspot_owner_id","closedate","createdate"];
+const DEAL_PROPERTIES = ["dealname","amount","pipeline","dealstage","associatedcompanyid","hubspot_owner_id","closedate","createdate","gando_pipeline","gando_etape","offre"];
 
 const TASK_PROPERTIES = ["hs_task_subject","hs_task_body","hs_task_status","hs_task_priority","hs_task_type","hs_timestamp","hubspot_owner_id"];
 
