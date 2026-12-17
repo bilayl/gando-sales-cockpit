@@ -10,9 +10,8 @@
 //   1. POST /api/crm/segments/[listId]/pipeline  (TR-3, idempotente)
 //   2. POST /api/crm/deals                       (TR-4)
 //   3. POST /api/companies/[id]/status           (epic 1, résultat RDV_POSE)
-// Tout ce que l'on suppose de la forme de leurs réponses est lu à un seul
-// endroit (readPipeline, readPipelineList, readDealOutcome), pour qu'un écart
-// avec la route réelle se corrige là et nulle part ailleurs.
+// La forme de leurs réponses est lue à un seul endroit (readPipeline,
+// readPipelineList, readDealOutcome), selon les routes réelles de TR-3 et TR-4.
 
 import { contactLabel, defaultContactId, type CallResultPayload, type ContactRecord } from "./call-result-form";
 
@@ -253,54 +252,41 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
 }
 
-function pipelineFrom(value: unknown): MeetingPipeline | null {
-  const record = asRecord(value);
-  if (!record) return null;
-  const id = asText(record.id) || asText(record.pipelineId);
-  if (!id) return null;
-  const name = asText(record.name) || asText(record.label) || asText(record.pipelineName) || asText(record.pipelineLabel);
-  return { id, name };
-}
-
-// Réponse de POST /api/crm/segments/[listId]/pipeline : { pipeline: { id, name } },
-// ou { pipelineId, pipelineName }, ou { id, name }.
+// Réponse de POST /api/crm/segments/[listId]/pipeline (TR-3) :
+// { pipeline: { id, name, stages } }.
 export function readPipeline(body: unknown): MeetingPipeline | null {
-  const record = asRecord(body);
-  if (!record) return null;
-  return pipelineFrom(record.pipeline) ?? pipelineFrom(record);
+  const pipeline = asRecord(asRecord(body)?.pipeline);
+  const id = asText(pipeline?.id);
+  return id ? { id, name: asText(pipeline?.name) } : null;
 }
 
-// Réponse de GET /api/crm/pipelines : une liste, ou { pipelines: [...] } / { results: [...] }.
+// Réponse de GET /api/crm/pipelines (TR-4) : { gando: [{ ref, kind, id, name, stages }], hubspot: [...] }.
+// Une transaction ne se crée que dans un pipeline gando.pro : seule la liste « gando » est lue.
 export function readPipelineList(body: unknown): MeetingPipeline[] {
-  const record = asRecord(body);
-  const list = Array.isArray(body) ? body : Array.isArray(record?.pipelines) ? record.pipelines : Array.isArray(record?.results) ? record.results : [];
-  return list.map(pipelineFrom).filter((item): item is MeetingPipeline => item !== null);
+  const list = asRecord(body)?.gando;
+  if (!Array.isArray(list)) return [];
+  const pipelines: MeetingPipeline[] = [];
+  for (const item of list) {
+    const id = asText(asRecord(item)?.id);
+    if (id) pipelines.push({ id, name: asText(asRecord(item)?.name) });
+  }
+  return pipelines;
 }
 
 export type DealOutcome = {
   created: boolean;            // true : nouvelle transaction ; false : la transaction ouverte existait déjà
-  dealId: string | null;
-  pipelineName: string | null;
+  dealId: string;
 };
 
-// Réponse de POST /api/crm/deals. Le drapeau « créée / existante » se lit dans
-// `created` (booléen), sinon dans `existing` / `alreadyExists`, sinon dans
-// `status`, sinon dans le code HTTP (201 : créée).
-export function readDealOutcome(body: unknown, httpStatus: number): DealOutcome {
-  const record = asRecord(body) ?? {};
-  const deal = asRecord(record.deal);
-  let created: boolean;
-  if (typeof record.created === "boolean") created = record.created;
-  else if (record.existing === true || record.alreadyExists === true) created = false;
-  else if (record.existing === false || record.alreadyExists === false) created = true;
-  else if (record.status === "existing") created = false;
-  else if (record.status === "created") created = true;
-  else created = httpStatus === 201;
-  return {
-    created,
-    dealId: asText(deal?.id) || asText(record.dealId) || asText(record.id) || null,
-    pipelineName: asText(record.pipelineName) || asText(asRecord(record.pipeline)?.name) || asText(deal?.pipelineName) || null,
-  };
+// Réponse de POST /api/crm/deals (TR-4) : { deal: { id }, created }. Une réponse sans
+// l'un des deux est refusée : « créée » et « existante » n'ont pas le même message.
+export function readDealOutcome(body: unknown): DealOutcome {
+  const record = asRecord(body);
+  const dealId = asText(asRecord(record?.deal)?.id);
+  if (typeof record?.created !== "boolean" || !dealId) {
+    throw new Error("Réponse inattendue de la création de la transaction : vérifiez dans HubSpot avant de réessayer.");
+  }
+  return { created: record.created, dealId };
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +315,7 @@ export type MeetingBooking = {
 export type MeetingBooked = {
   created: boolean;
   pipelineName: string;
-  dealId: string | null;
+  dealId: string;
 };
 
 export type MeetingStep = "pipeline" | "deal" | "status";
@@ -405,7 +391,7 @@ export async function bookMeeting(
     throw new MeetingStepError("status", statusAfterDealMessage(reason), deal);
   }
 
-  return { created: deal.created, pipelineName: deal.pipelineName || pipeline.name, dealId: deal.dealId };
+  return { created: deal.created, pipelineName: pipeline.name, dealId: deal.dealId };
 }
 
 // Le message de confirmation une fois tout enregistré.

@@ -19,7 +19,7 @@ const NETWORK_MESSAGE = "Connexion impossible : le rendez-vous n’est pas enreg
 const STATUS_NETWORK_MESSAGE = "Connexion impossible. Vérifiez votre réseau.";
 
 // Un appel JSON. Une réponse en erreur donne le message de la route.
-async function requestJson(url: string, init: RequestInit, failure: string): Promise<{ body: unknown; status: number }> {
+async function requestJson(url: string, init: RequestInit, failure: string): Promise<unknown> {
   let response: Response;
   try {
     response = await fetch(url, init);
@@ -31,14 +31,14 @@ async function requestJson(url: string, init: RequestInit, failure: string): Pro
     const message = body && typeof body === "object" && typeof (body as { error?: unknown }).error === "string" ? (body as { error: string }).error : "";
     throw new Error(message || failure);
   }
-  return { body, status: response.status };
+  return body;
 }
 
-// Les trois routes de la chaîne, dans un seul objet : c'est ici (et dans les
-// lecteurs de lib/crm/meeting-booked.ts) que se corrige un écart avec une route.
+// Les trois routes de la chaîne, dans un seul objet ; la forme de leurs réponses
+// est lue dans lib/crm/meeting-booked.ts.
 const meetingApi: MeetingApi = {
   async ensureSegmentPipeline(listId, name) {
-    const { body } = await requestJson(
+    const body = await requestJson(
       `/api/crm/segments/${encodeURIComponent(listId)}/pipeline`,
       { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) },
       "Impossible de préparer le pipeline du segment.",
@@ -49,12 +49,12 @@ const meetingApi: MeetingApi = {
   },
 
   async createDeal(input) {
-    const { body, status } = await requestJson(
+    const body = await requestJson(
       "/api/crm/deals",
       { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) },
       "Impossible de créer la transaction.",
     );
-    return readDealOutcome(body, status);
+    return readDealOutcome(body);
   },
 
   // À cette étape la transaction existe déjà : bookMeeting garde son texte
@@ -76,7 +76,7 @@ export function usePipelines(enabled: boolean) {
     enabled,
     staleTime: 5 * 60_000,
     queryFn: async () => {
-      const { body } = await requestJson("/api/crm/pipelines", { cache: "no-store" }, "Impossible de charger les pipelines.");
+      const body = await requestJson("/api/crm/pipelines", { cache: "no-store" }, "Impossible de charger les pipelines.");
       return readPipelineList(body);
     },
   });

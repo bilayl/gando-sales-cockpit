@@ -215,40 +215,55 @@ test("on a segment no pipeline is asked for", () => {
 // What the routes answer
 // ---------------------------------------------------------------------------
 
-test("the pipeline of a segment is read from the usual shapes of an answer", () => {
-  assert.deepEqual(readPipeline({ pipeline: { id: "p1", name: "Loueurs Ouest" } }), { id: "p1", name: "Loueurs Ouest" });
-  assert.deepEqual(readPipeline({ pipelineId: "p1", pipelineName: "Loueurs Ouest" }), { id: "p1", name: "Loueurs Ouest" });
-  assert.deepEqual(readPipeline({ id: 12, label: "Loueurs Ouest" }), { id: "12", name: "Loueurs Ouest" });
+// The real answers of the routes (TR-3 and TR-4, on main).
+const STAGES = [{ key: "rdv_pose", label: "RDV posé", kind: "open" }, { key: "perdu", label: "Perdu", kind: "lost" }];
+
+test("the pipeline of a segment is read from the answer of the TR-3 route", () => {
+  assert.deepEqual(readPipeline({ pipeline: { id: "f44a2fd1-c1a5", name: "Loueurs Ouest", stages: STAGES } }), { id: "f44a2fd1-c1a5", name: "Loueurs Ouest" });
   assert.deepEqual(readPipeline({ pipeline: { id: "p1" } }), { id: "p1", name: "" });
+});
+
+test("any other shape is not a pipeline: the variants once guessed are gone", () => {
+  assert.equal(readPipeline({ pipelineId: "p1", pipelineName: "Loueurs Ouest" }), null);
+  assert.equal(readPipeline({ id: 12, label: "Loueurs Ouest" }), null);
+  assert.equal(readPipeline({ pipeline: { name: "no id" } }), null);
   assert.equal(readPipeline({ ok: true }), null);
   assert.equal(readPipeline(null), null);
   assert.equal(readPipeline("nope"), null);
 });
 
-test("the list of pipelines is read from an array or an object", () => {
-  const expected = [{ id: "p1", name: "Loueurs Ouest" }, { id: "p2", name: "Loueurs Est" }];
-  assert.deepEqual(readPipelineList([{ id: "p1", label: "Loueurs Ouest" }, { id: "p2", name: "Loueurs Est" }]), expected);
-  assert.deepEqual(readPipelineList({ pipelines: [{ id: "p1", name: "Loueurs Ouest" }, { id: "p2", name: "Loueurs Est" }] }), expected);
-  assert.deepEqual(readPipelineList({ results: [{ id: "p1", name: "Loueurs Ouest" }, { id: "p2", name: "Loueurs Est" }] }), expected);
-  assert.deepEqual(readPipelineList({ pipelines: [{ name: "no id" }, null, "x"] }), []);
+test("the list of pipelines is the « gando » list of the TR-4 route, never the HubSpot pipelines", () => {
+  const body = {
+    gando: [
+      { ref: "p1", kind: "gando", id: "p1", name: "Loueurs Ouest", stages: STAGES },
+      { ref: "p2", kind: "gando", id: "p2", name: "Loueurs Est", stages: STAGES },
+    ],
+    hubspot: [{ ref: "hubspot:3954327765", kind: "hubspot", id: "3954327765", name: "Cible prio", stages: [{ key: "1", label: "A" }] }],
+  };
+  assert.deepEqual(readPipelineList(body), [{ id: "p1", name: "Loueurs Ouest" }, { id: "p2", name: "Loueurs Est" }]);
+  assert.deepEqual(readPipelineList({ gando: [], hubspot: body.hubspot }), []);
+});
+
+test("a list that is not the TR-4 shape gives no pipeline", () => {
+  assert.deepEqual(readPipelineList([{ id: "p1", name: "Loueurs Ouest" }]), []);
+  assert.deepEqual(readPipelineList({ pipelines: [{ id: "p1", name: "Loueurs Ouest" }] }), []);
+  assert.deepEqual(readPipelineList({ results: [{ id: "p1", name: "Loueurs Ouest" }] }), []);
+  assert.deepEqual(readPipelineList({ gando: [{ name: "no id" }, null, "x"] }), []);
+  assert.deepEqual(readPipelineList({ gando: "x" }), []);
   assert.deepEqual(readPipelineList(null), []);
   assert.deepEqual(readPipelineList({ error: "x" }), []);
 });
 
-test("a deal is created or already there, read from the flag, else from the HTTP code", () => {
-  assert.equal(readDealOutcome({ created: true, deal: { id: "d1" } }, 200).created, true);
-  assert.equal(readDealOutcome({ created: false, deal: { id: "d1" } }, 201).created, false);
-  assert.equal(readDealOutcome({ existing: true }, 201).created, false);
-  assert.equal(readDealOutcome({ alreadyExists: false }, 200).created, true);
-  assert.equal(readDealOutcome({ status: "existing" }, 201).created, false);
-  assert.equal(readDealOutcome({ status: "created" }, 200).created, true);
-  assert.equal(readDealOutcome({}, 201).created, true);
-  assert.equal(readDealOutcome({}, 200).created, false);
-  assert.equal(readDealOutcome(null, 200).created, false);
-  assert.equal(readDealOutcome({ created: true, deal: { id: 5 } }, 200).dealId, "5");
-  assert.equal(readDealOutcome({ created: true, dealId: "d9" }, 200).dealId, "d9");
-  assert.equal(readDealOutcome({ created: true, pipelineName: "Loueurs Ouest" }, 200).pipelineName, "Loueurs Ouest");
-  assert.equal(readDealOutcome({ created: true }, 200).pipelineName, null);
+test("a deal is created or already there, read from the flag of the TR-4 route", () => {
+  assert.deepEqual(readDealOutcome({ deal: { id: "556437775549" }, created: true }), { created: true, dealId: "556437775549" });
+  assert.deepEqual(readDealOutcome({ deal: { id: "556437775549" }, created: false }), { created: false, dealId: "556437775549" });
+  assert.equal(readDealOutcome({ deal: { id: 5 }, created: true }).dealId, "5");
+});
+
+test("an answer without the flag or without the deal is refused, never guessed from the HTTP code", () => {
+  for (const body of [{}, null, "x", { deal: { id: "d1" } }, { created: true }, { created: "true", deal: { id: "d1" } }, { created: true, deal: {} }, { existing: true, deal: { id: "d1" } }, { status: "created", deal: { id: "d1" } }, { created: true, dealId: "d1" }]) {
+    assert.throws(() => readDealOutcome(body), /Réponse inattendue de la création de la transaction/, JSON.stringify(body));
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -256,7 +271,7 @@ test("a deal is created or already there, read from the flag, else from the HTTP
 // ---------------------------------------------------------------------------
 
 // A fake of the three routes that records the calls in order.
-function fakeApi({ pipeline = { id: "p1", name: "Loueurs Ouest" }, deal = { created: true, dealId: "d1", pipelineName: null }, failures = {} } = {}) {
+function fakeApi({ pipeline = { id: "p1", name: "Loueurs Ouest" }, deal = { created: true, dealId: "d1" }, failures = {} } = {}) {
   const calls = [];
   return {
     calls,
@@ -404,7 +419,7 @@ test("the retry asks the deal route again, which answers with the deal that exis
   const cache = new Map();
   await assert.rejects(bookMeeting(SEGMENT_BOOKING, fakeApi({ failures: { status: "boom" } }).api, cache));
   // Second try: the route answers « already there », the result is saved.
-  const { api, calls } = fakeApi({ deal: { created: false, dealId: "d1", pipelineName: null } });
+  const { api, calls } = fakeApi({ deal: { created: false, dealId: "d1" } });
   const result = await bookMeeting(SEGMENT_BOOKING, api, cache);
   assert.deepEqual(calls.map(call => call[0]), ["deal", "status"]);
   assert.equal(result.created, false);
