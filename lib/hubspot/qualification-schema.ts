@@ -106,8 +106,17 @@ export const COMPANY_QUALIFICATION_SCHEMAS: PropertySchema[] = [
 
 export type QualificationSchemaResult = {
   available: string[];
-  created: string[];
+  created: string[]; // always empty: the code no longer creates properties
   unavailable: Array<{ name: string; error: string }>;
+  missing: string[]; // properties absent from HubSpot, to create by hand
+};
+
+// Read-only check of one enumeration property: present, and the expected
+// options HubSpot does not have. Nothing is created or modified.
+export type PropertyOptionsCheck = {
+  name: string;
+  present: boolean;
+  missingOptions: string[];
 };
 
 const CONTACT_PROSPECTION_SCHEMA: PropertySchema = {
@@ -118,99 +127,42 @@ const CONTACT_PROSPECTION_SCHEMA: PropertySchema = {
   options: options(["À prospecter", "En prospection", "Conversation", "RDV booké", "À recycler", "Non qualifié", "Pas intéressé", "Perdu", "Gagné"]),
 };
 
-function mergedEnumerationOptions(schema: PropertySchema, current: any) {
-  const desired = schema.options.map((option, index) => ({
-    value: option.value,
-    label: option.label,
-    displayOrder: index + 1,
-    hidden: false,
-  }));
-  const desiredValues = new Set(desired.map(option => option.value));
-  const legacy = (current?.options || [])
-    .filter((option: any) => !desiredValues.has(String(option.value)))
-    .map((option: any, index: number) => ({
-      value: String(option.value),
-      label: String(option.label || option.value),
-      displayOrder: desired.length + index + 1,
-      hidden: schema.name === "statut_prospection" && String(option.value) === "À travailler" ? true : Boolean(option.hidden),
-    }));
-  return [...desired, ...legacy];
+function missingOptions(schema: PropertySchema, current: any) {
+  const existing = new Set((current?.options || []).map((option: any) => String(option.value)));
+  return schema.options.map(option => option.value).filter(value => !existing.has(value));
 }
 
-export async function ensureContactProspectionOptions() {
+export async function ensureContactProspectionOptions(): Promise<PropertyOptionsCheck> {
   const current = await hubspotJson(`/crm/properties/2026-03/contacts/${encodeURIComponent(CONTACT_PROSPECTION_SCHEMA.name)}`);
-  await ensureExistingPropertyOptions(CONTACT_PROSPECTION_SCHEMA, current, "contacts");
+  return { name: CONTACT_PROSPECTION_SCHEMA.name, present: true, missingOptions: missingOptions(CONTACT_PROSPECTION_SCHEMA, current) };
 }
 
-export async function ensureCompanyProspectionOptions() {
+export async function ensureCompanyProspectionOptions(): Promise<PropertyOptionsCheck | null> {
   const schema = COMPANY_QUALIFICATION_SCHEMAS.find(property => property.name === "statut_prospection");
-  if (!schema) return;
+  if (!schema) return null;
   const current = await hubspotJson(`/crm/properties/2026-03/companies/${encodeURIComponent(schema.name)}`);
-  await ensureExistingPropertyOptions(schema, current, "companies");
-}
-
-async function ensureExistingPropertyOptions(schema: PropertySchema, current: any, objectType: "contacts" | "companies") {
-  const nextOptions = mergedEnumerationOptions(schema, current);
-  const currentSignature = (current?.options || []).map((option: any) => `${option.value}:${Boolean(option.hidden)}`).join("|");
-  const nextSignature = nextOptions.map(option => `${option.value}:${Boolean(option.hidden)}`).join("|");
-  if (currentSignature === nextSignature) return;
-
-  await hubspotJson(`/crm/properties/2026-03/${objectType}/${encodeURIComponent(schema.name)}`, {
-    method: "PATCH",
-    body: JSON.stringify({ options: nextOptions }),
-  });
+  return { name: schema.name, present: true, missingOptions: missingOptions(schema, current) };
 }
 
 export async function ensureCompanyQualificationProperties(): Promise<QualificationSchemaResult> {
   const available: string[] = [];
-  const created: string[] = [];
   const unavailable: Array<{ name: string; error: string }> = [];
+  const missing: string[] = [];
 
   for (const schema of COMPANY_QUALIFICATION_SCHEMAS) {
     try {
-      const current = await hubspotJson(`/crm/properties/2026-03/companies/${encodeURIComponent(schema.name)}`);
-      await ensureExistingPropertyOptions(schema, current, "companies");
+      await hubspotJson(`/crm/properties/2026-03/companies/${encodeURIComponent(schema.name)}`);
       available.push(schema.name);
-      continue;
     } catch (error) {
       const e = error as Error & { status?: number };
-      if (e.status !== 404) {
-        unavailable.push({ name: schema.name, error: e.message || "Impossible de vérifier ou mettre à jour la propriété" });
-        continue;
-      }
-    }
-
-    try {
-      await hubspotJson(`/crm/properties/2026-03/companies`, {
-        method: "POST",
-        body: JSON.stringify({
-          groupName: "companyinformation",
-          name: schema.name,
-          label: schema.label,
-          description: "Qualification commerciale Gando synchronisée avec le Sales Cockpit.",
-          type: schema.type,
-          fieldType: schema.fieldType,
-          formField: false,
-          hidden: false,
-          options: schema.options.map((option, index) => ({
-            value: option.value,
-            label: option.label,
-            displayOrder: index + 1,
-            hidden: false,
-          })),
-        }),
-      });
-      available.push(schema.name);
-      created.push(schema.name);
-    } catch (error) {
-      const e = error as Error & { status?: number };
-      if (e.status === 409) {
-        available.push(schema.name);
+      if (e.status === 404) {
+        missing.push(schema.name);
+        unavailable.push({ name: schema.name, error: "Propriété absente de HubSpot, à créer par un administrateur." });
       } else {
-        unavailable.push({ name: schema.name, error: e.message || "Impossible de créer la propriété" });
+        unavailable.push({ name: schema.name, error: e.message || "Impossible de vérifier la propriété" });
       }
     }
   }
 
-  return { available, created, unavailable };
+  return { available, created: [], unavailable, missing };
 }

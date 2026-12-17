@@ -19,41 +19,18 @@ const CUSTOM_QUALIFICATION_PROPERTIES = new Set(COMPANY_QUALIFICATION_SCHEMAS.ma
 
 const EDITABLE_PROPERTIES = new Set([
   "name","domain","phone","website","address","address2","city","state","country","industry","description","hubspot_owner_id",
-  "hs_lead_status","lifecyclestage","statut_de_lappel","date_de_rappel","zip","hs_country_code","taille_flotte",
-  "solution_paiement_reservation","ce_quil_apprecie_chez_gando","objections__retours","campagne_dacquisition","suite","statut_prospection",
+  "zip","hs_country_code","taille_flotte",
+  "solution_paiement_reservation","ce_quil_apprecie_chez_gando","objections__retours","campagne_dacquisition","suite",
+]);
+
+// The prospecting status is written by POST /api/companies/[id]/status only:
+// these fields are dropped from a PATCH and reported in `ignored`.
+const STATUS_PROPERTIES = new Set([
+  "statut_prospection","hs_lead_status","statut_de_lappel","date_de_rappel","lifecyclestage","motif_ecart","nb_tentatives",
 ]);
 
 function hubspotRecord(row: any) {
   return { id: String(row.hubspot_id), properties: row.raw_data?.properties ?? {} };
-}
-
-function companyProspectionLabel(properties: Record<string, any>) {
-  if (String(properties.lifecyclestage || "").toLowerCase() === "customer") return "Gagné";
-  if (properties.hs_lead_status === "UNQUALIFIED") return "Perdu";
-  if (properties.hs_lead_status === "OPEN_DEAL") return "Opportunité";
-  if (properties.hs_lead_status === "BAD_TIMING") {
-    return properties.statut_de_lappel === "a_une_date_ulterieure" ? "Ultérieur" : "À relancer";
-  }
-  if (properties.hs_lead_status === "CONNECTED") return "Contact établi";
-  if (properties.hs_lead_status === "ATTEMPTED_TO_CONTACT") return "Tentative";
-  if (properties.hs_lead_status === "OPEN") return "À contacter";
-  if (properties.hs_lead_status === "NEW") return "À travailler";
-  return "À travailler";
-}
-
-function companyStatusProperties(value: string) {
-  const map: Record<string, Record<string, string>> = {
-    "À travailler": { statut_prospection: "À travailler", hs_lead_status: "NEW", lifecyclestage: "" },
-    "À contacter": { hs_lead_status: "OPEN", lifecyclestage: "" },
-    "Tentative": { hs_lead_status: "ATTEMPTED_TO_CONTACT", lifecyclestage: "" },
-    "Contact établi": { hs_lead_status: "CONNECTED", lifecyclestage: "" },
-    "À relancer": { hs_lead_status: "BAD_TIMING", statut_de_lappel: "a_rappeler", lifecyclestage: "" },
-    "Ultérieur": { hs_lead_status: "BAD_TIMING", statut_de_lappel: "a_une_date_ulterieure", lifecyclestage: "" },
-    "Opportunité": { hs_lead_status: "OPEN_DEAL", lifecyclestage: "opportunity" },
-    "Gagné": { hs_lead_status: "OPEN_DEAL", lifecyclestage: "customer" },
-    "Perdu": { hs_lead_status: "UNQUALIFIED", lifecyclestage: "" },
-  };
-  return map[value] || {};
 }
 
 async function updateLocalCompany(id: string, updated: any, fallbackProperties?: Record<string, string>) {
@@ -89,6 +66,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const qualificationSchema = await ensureCompanyQualificationProperties().catch(error => ({
       available: [] as string[],
       created: [] as string[],
+      missing: [] as string[],
       unavailable: COMPANY_QUALIFICATION_SCHEMAS.map(property => ({ name: property.name, error: error instanceof Error ? error.message : "Schéma HubSpot indisponible" })),
     }));
     const companyProperties = [...BASE_COMPANY_DETAIL_PROPERTIES, ...qualificationSchema.available];
@@ -187,20 +165,20 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     if (!/^\d+$/.test(id)) return NextResponse.json({ error: "Identifiant HubSpot entreprise invalide." }, { status: 400 });
 
     const body = await request.json();
-    let properties = Object.fromEntries(
+    const ignored = Object.keys(body.properties ?? {}).filter(key => STATUS_PROPERTIES.has(key));
+    const properties = Object.fromEntries(
       Object.entries(body.properties ?? {}).filter(([key, value]) => EDITABLE_PROPERTIES.has(key) && value !== undefined && value !== null),
     ) as Record<string, string>;
 
     if (!Object.keys(properties).length) {
+      if (ignored.length) return NextResponse.json({ id, properties: {}, ignored });
       return NextResponse.json({ error: "Aucune propriété entreprise modifiable fournie" }, { status: 400 });
     }
 
     const requestedCustom = Object.keys(properties).filter(key => CUSTOM_QUALIFICATION_PROPERTIES.has(key));
-    const needsQualificationSchema = requestedCustom.length > 0 || ["hs_lead_status", "lifecyclestage", "statut_de_lappel"].some(key => key in properties);
-    let schemaAvailable = new Set<string>();
-    if (needsQualificationSchema) {
+    if (requestedCustom.length > 0) {
       const schema = await ensureCompanyQualificationProperties();
-      schemaAvailable = new Set(schema.available);
+      const schemaAvailable = new Set(schema.available);
       const missingRequested = requestedCustom.filter(key => !schemaAvailable.has(key));
       if (missingRequested.length) {
         return NextResponse.json({
@@ -210,23 +188,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       }
     }
 
-    const supabase = getSupabaseAdmin();
-    const { data: existing } = await supabase.from("companies").select("*").eq("hubspot_id", id).maybeSingle();
-    const existingProperties = existing?.raw_data?.properties ?? {};
-
-    if (properties.statut_prospection) {
-      properties = { ...properties, ...companyStatusProperties(properties.statut_prospection) };
-    } else if (["hs_lead_status", "lifecyclestage", "statut_de_lappel"].some(key => key in properties) && schemaAvailable.has("statut_prospection")) {
-      properties.statut_prospection = companyProspectionLabel({ ...existingProperties, ...properties });
-    }
-
     const updated = await hubspotJson(`/crm/objects/2026-03/companies/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify({ properties }),
     });
 
     await updateLocalCompany(id, updated, properties);
-    return NextResponse.json(updated);
+    return NextResponse.json({ ...updated, ignored });
   } catch (error) {
     const e = error as Error & { status?: number };
     return NextResponse.json({ error: e.message || "Erreur HubSpot", details: e }, { status: e.status || 500 });

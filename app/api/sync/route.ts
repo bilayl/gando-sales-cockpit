@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { syncActivities, syncCompanies, syncContacts, syncDeals, syncTasks } from "@/lib/sync";
-import { refreshCompanyQualifications, syncCompanyContactLinks } from "@/lib/company-qualification-sync";
+import { syncCompanyContactLinks } from "@/lib/company-qualification-sync";
 import { refreshCallRecommendations } from "@/lib/call-recommendations";
 import { apiError } from "@/lib/hubspot";
 import { requireCockpitAccess } from "@/lib/cockpit-access";
@@ -55,10 +55,11 @@ async function runWithSyncLease<T>(resource: string, task: () => Promise<T>): Pr
 
 async function refreshDerivedData() {
   return runWithSyncLease("derived", async () => {
+    // The company qualification is no longer recalculated here: the
+    // prospecting status is written by POST /api/companies/[id]/status only.
     const associations = await syncCompanyContactLinks();
-    const qualification = await refreshCompanyQualifications();
     const recommendations = await refreshCallRecommendations();
-    return { associations, qualification, recommendations };
+    return { associations, recommendations };
   });
 }
 
