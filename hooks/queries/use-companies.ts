@@ -28,5 +28,8 @@ export function useCompanies(segmentId = "") {
       return fetchAllPagedResults<CompanyRecord>(`/api/companies?${params.toString()}`);
     },
     staleTime: 45_000,
+    // La liste se recharge au retour sur l'onglet du navigateur (plus de bouton « Synchroniser ») :
+    // le client par défaut du Cockpit désactive ce rechargement, on le réactive ici.
+    refetchOnWindowFocus: true,
   });
 }

@@ -2,12 +2,12 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Building2, ListFilter, Loader2, MapPin, RefreshCw, Search } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Building2, ListFilter, Loader2, MapPin, PhoneCall, Search } from "lucide-react";
 import { CompanyMultiFilter } from "@/components/company-multi-filter";
 import { NewCompanyDialog } from "@/components/new-company-dialog";
 import { CompanyProspectionBoard, type CompanyStage } from "@/components/company-prospection-board";
-import { SdrWorkQueue } from "@/components/sdr-work-queue";
+import { ProspectionQueueTabs } from "@/components/prospection-queue-tabs";
 import { ProspectionSession } from "@/components/prospection-session";
 import { PageHeader } from "@/components/cockpit/page-header";
 import { ProspectionPageSkeleton } from "@/components/prospection-page-skeleton";
@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import type { CockpitRole } from "@/components/cockpit-sidebar-shared";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useCompanies, type CompanyRecord as Company } from "@/hooks/queries/use-companies";
 import { useOwners, useSegments } from "@/hooks/queries/use-prospection-reference-data";
@@ -23,7 +24,8 @@ import { useCompanyProspectionParams } from "@/hooks/use-company-prospection-par
 import { companyMatchesFilters } from "@/lib/company-multi-filters";
 import { describeProspection } from "@/lib/company-prospection-priority";
 import { companyProspection } from "@/lib/crm/company-queue";
-import { compareForQueue, type ProspectionStatus } from "@/lib/crm/prospection";
+import { compareForQueue, queueBucket, type ProspectionStatus } from "@/lib/crm/prospection";
+import { countQueueTabs, inQueueTab } from "@/lib/prospection-queue-tabs";
 import {
   PROSPECTION_SEGMENT_PREFS_EVENT,
   orderVisibleCompanySegments,
@@ -32,7 +34,6 @@ import {
 } from "@/lib/prospection-segment-preferences";
 import { queryKeys } from "@/lib/query/query-keys";
 import { formatDate } from "@/lib/utils";
-import { isWithinFrenchCallWindow } from "@/lib/call-timing";
 
 // Statuses that carry a callback date worth showing in the table.
 const REMINDER_STATUSES: ProspectionStatus[] = ["Tentative", "Contact établi", "À relancer"];
@@ -45,7 +46,11 @@ function companyLocation(properties: Record<string, string | null | undefined>) 
 // contient ?view=board. Le kanban n'est plus rendu ; son code est supprimé dans l'epic GAN-1998.
 const PIPELINE_VIEW_ENABLED = false;
 
-export function CompanyFirstProspectionView() {
+// FS-3 (panneau « Gérer les segments ») n'est pas encore livré : tant qu'il ne l'est pas, le bouton reste caché.
+// Le rôle descend déjà jusqu'ici : le bouton sera réservé aux rôles autres que Commercial.
+const SEGMENT_PANEL_AVAILABLE = false;
+
+export function CompanyFirstProspectionView({ role }: { role?: CockpitRole }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const {
@@ -53,8 +58,8 @@ export function CompanyFirstProspectionView() {
     setQuery,
     segmentId,
     setSegmentId,
-    workFilter,
-    setWorkFilter,
+    workTab,
+    setWorkTab,
     view: requestedView,
     filters,
     setFilters,
@@ -73,7 +78,6 @@ export function CompanyFirstProspectionView() {
   const ownersQuery = useOwners();
 
   const companies = companiesQuery.data?.results ?? [];
-  const total = companiesQuery.data?.total ?? 0;
   const owners = ownersQuery.data ?? [];
   const lists = useMemo(
     () => (segmentsQuery.data ?? []).filter(item => item.objectTypeId === "0-2"),
@@ -123,52 +127,36 @@ export function CompanyFirstProspectionView() {
     });
   }, [companies, query, filters]);
 
+  // Le paquet de chaque entreprise vient du module des statuts (queueBucket) : il sert aux compteurs
+  // des onglets, au tableau et au démarrage de la session. Les clients n'ont pas de paquet (onglet « Tous »).
   const classified = useMemo(() => {
     const now = new Date(evaluationTime);
     return baseFiltered
       .map(company => {
         const state = companyProspection(company);
-        return { company, state, decision: describeProspection(state, now) };
+        return { company, state, bucket: queueBucket(state, now) };
       })
       .sort((a, b) => compareForQueue(a.state, b.state, now));
   }, [baseFiltered, evaluationTime]);
 
   const filtered = useMemo(
-    () => classified.filter(item => workFilter === "ALL" || item.decision.bucket === workFilter).map(item => item.company),
-    [classified, workFilter],
+    () => classified.filter(item => inQueueTab(workTab, item.bucket)).map(item => item.company),
+    [classified, workTab],
   );
+  const tabCounts = useMemo(() => countQueueTabs(classified.map(item => item.bucket)), [classified]);
 
   const currentList = visibleLists.find(item => item.listId === segmentId);
-  const actionableCount = classified.filter(item => item.decision.bucket === "ACTIONABLE").length;
-  const opportunities = classified.filter(item => item.decision.bucket === "OPPORTUNITY").length;
-  const snoozed = classified.filter(item => item.decision.bucket === "SNOOZED").length;
-  const excluded = classified.filter(item => item.decision.bucket === "EXCLUDED").length;
-
-  const syncMutation = useMutation({
-    mutationFn: async () => {
-      const response = await fetch("/api/sync?resource=all");
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Synchronisation impossible");
-      return payload;
-    },
-    onSuccess: async () => {
-      setLocalError("");
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.companies.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.contacts.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.owners.all }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.segments.all }),
-      ]);
-    },
-    onError: error => setLocalError(error instanceof Error ? error.message : "Erreur de synchronisation"),
-  });
+  // « <nom du segment> · <nombre d'entreprises> » ; sans segment, toutes les entreprises chargées.
+  const segmentLabel = currentList
+    ? `${currentList.name} · ${(currentList.size ?? companies.length).toLocaleString("fr-FR")}`
+    : `Toutes les entreprises · ${companies.length.toLocaleString("fr-FR")}`;
 
   // Restore the original company-first session panel. The selected companies
   // come from the shared queue, never from company/SDR assignments.
   // Starting a session only opens the panel: it claims no company or contact.
   function startSession() {
     const sharedCandidates = classified
-      .filter(item => item.decision.bucket === "ACTIONABLE")
+      .filter(item => item.bucket === "a_appeler")
       .map(item => item.company);
     setSessionCompanies(sharedCandidates);
     setSessionOpen(true);
@@ -207,48 +195,40 @@ export function CompanyFirstProspectionView() {
   return (
     <div className="mx-auto flex h-full w-full max-w-[1440px] min-w-0 flex-col overflow-hidden px-3 py-5 sm:px-5 lg:px-7 lg:py-7">
       <PageHeader
+        className="[&>div:first-child>div]:leading-[15px] sm:[&_h1]:leading-[1.5]"
         eyebrow="Prospection"
         title="Entreprises"
-        description="Une file de travail unique pour qualifier, appeler et faire progresser les comptes."
         actions={
           <>
+            <label htmlFor="prospection-segment" className="sr-only">Segment</label>
             <Select value={segmentId || "__all__"} onValueChange={value => void setSegmentId(value === "__all__" ? "" : value)}>
-              <SelectTrigger className="h-8 w-full min-w-[190px] sm:w-[220px]"><SelectValue placeholder="Segment" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__all__">Toutes les entreprises</SelectItem>
+              <SelectTrigger id="prospection-segment" className="h-8 w-full min-w-[190px] rounded-[6px] text-sm! sm:w-[220px]">
+                <SelectValue placeholder="Segment">{segmentLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent className="rounded-[12px]">
+                <SelectItem value="__all__" className="rounded-[4px]">Toutes les entreprises</SelectItem>
                 {visibleLists.map(list => (
-                  <SelectItem key={list.listId} value={list.listId}>{list.name}{list.size !== undefined ? ` · ${list.size}` : ""}</SelectItem>
+                  <SelectItem key={list.listId} value={list.listId} className="rounded-[4px]">{list.name}{list.size !== undefined ? ` · ${list.size}` : ""}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            <Button asChild variant="ghost" size="sm" className="h-8 gap-1.5">
-              <a href="/segments"><ListFilter size={14} /> Segments</a>
+            {SEGMENT_PANEL_AVAILABLE && role !== "commercial" ? (
+              <Button type="button" variant="ghost" size="sm" className="h-8 gap-1.5 rounded-[6px] text-xs! font-semibold!">
+                <ListFilter /> Gérer les segments
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" size="sm" className="h-8 gap-1.5 rounded-[6px] text-xs! font-semibold!" onClick={() => setNewCompanyOpen(true)}>
+              <Building2 /> Ajouter
             </Button>
-            <Button size="sm" className="h-8 gap-1.5" onClick={() => setNewCompanyOpen(true)}>
-              <Building2 size={14} /> Ajouter
+            <Button type="button" size="sm" className="h-8 gap-1.5 rounded-[6px] text-xs! font-semibold!" onClick={() => void startSession()}>
+              <PhoneCall /> Démarrer la session
             </Button>
           </>
         }
       />
 
-      <div className="mt-3 flex shrink-0 items-center justify-between rounded-xl border border-primary/15 bg-primary/[0.03] px-4 py-2.5">
-        <div className="min-w-0"><p className="text-xs font-semibold">Votre journée SDR</p><p className="truncate text-[11px] text-muted-foreground">Rappels du jour, comptes prioritaires et actions issues des appels Allo.</p></div>
-        <a href="/sdr" className="ml-3 inline-flex shrink-0 items-center rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold hover:bg-muted">Voir mes rappels</a>
-      </div>
-      <div className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/50 bg-background">
-        <SdrWorkQueue
-          activeFilter={workFilter}
-          actionableCount={actionableCount}
-          callWindowOpen={isWithinFrenchCallWindow(new Date(evaluationTime))}
-          opportunitiesCount={opportunities}
-          snoozedCount={snoozed}
-          excludedCount={excluded}
-          totalCount={classified.length}
-          segmentName={currentList?.name}
-          loading={loading}
-          onFilterChange={value => void setWorkFilter(value)}
-          onStartSession={() => void startSession()}
-        />
+      <div className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[12px] border border-border/50 bg-background">
+        <ProspectionQueueTabs activeTab={workTab} counts={tabCounts} onTabChange={tab => void setWorkTab(tab)} />
 
         <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/45 px-3 py-2.5 sm:px-4">
           <CompanyMultiFilter companies={companies} owners={owners} value={filters} onChange={value => void setFilters(value)} />
@@ -258,14 +238,11 @@ export function CompanyFirstProspectionView() {
               value={query}
               onChange={event => void setQuery(event.target.value)}
               placeholder="Entreprise, domaine, ville…"
-              className="h-8 border-0 bg-muted/45 pl-8 shadow-none focus-visible:ring-1"
+              aria-label="Rechercher une entreprise"
+              className="h-8 rounded-[6px] border-0 bg-muted/45 pl-8 text-base! shadow-none focus-visible:ring-1 md:text-sm!"
             />
           </div>
-          <Button variant="ghost" size="sm" className="h-8 gap-1.5 text-muted-foreground" onClick={() => syncMutation.mutate()} disabled={syncMutation.isPending}>
-            {syncMutation.isPending ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-            Synchroniser
-          </Button>
-          <span className="ml-auto hidden text-[11px] text-muted-foreground 2xl:inline">{total.toLocaleString("fr-FR")} prospects</span>
+          <span className="ml-auto text-[11px] leading-[15px] text-muted-foreground">{filtered.length.toLocaleString("fr-FR")} entreprise{filtered.length > 1 ? "s" : ""}</span>
         </div>
 
         {error ? <div className="mx-4 mt-3 rounded-lg bg-destructive/7 px-3 py-2 text-xs text-destructive">{error}</div> : null}
