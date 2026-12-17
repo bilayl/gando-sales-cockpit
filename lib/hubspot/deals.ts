@@ -64,9 +64,13 @@ const TASK_PROPERTIES = [
   "hs_task_priority", "hs_task_type", "hubspot_owner_id", "hs_createdate",
 ];
 
-const ASSOCIATION_TYPES = {
+export const ASSOCIATION_TYPES = {
   dealToContact: 33,
   contactToDeal: 3,
+  // Types d'association relevés dans le portail (GET /crm/associations/2026-03/<de>/<vers>/labels,
+  // 15/12/2026) : transaction vers entreprise (par défaut), transaction vers contact (par défaut).
+  dealToCompany: 341,
+  dealToContactDefault: 3,
   callToDeal: 203,
   callToContact: 196,
   callToCompany: 198,
@@ -1707,4 +1711,200 @@ export async function getPipelineReviewDeals() {
     };
   });
   return { results, limited: allDeals.length >= 2000 };
+}
+
+// ---------------------------------------------------------------------------
+// Pipelines de transactions (gando.pro et HubSpot) : lecture, recherche, création.
+// Utilisé par lib/crm/pipelines.ts et lib/crm/deals.ts, qui portent les règles.
+// ---------------------------------------------------------------------------
+
+export type DealPipelineStage = { id: string; label: string; displayOrder: number; probability: number | null };
+export type DealPipeline = { id: string; label: string; displayOrder: number; stages: DealPipelineStage[] };
+
+type RawPipeline = {
+  id: string;
+  label: string;
+  displayOrder?: number;
+  stages?: Array<{ id: string; label: string; displayOrder?: number; probability?: number; metadata?: { probability?: string | number } }>;
+};
+
+function stageProbability(stage: { probability?: number; metadata?: { probability?: string | number } }) {
+  const value = typeof stage.probability === "number" ? stage.probability : Number(stage.metadata?.probability);
+  return Number.isFinite(value) ? clamp(value, 0, 1) : null;
+}
+
+// Les pipelines de transactions de HubSpot, triés par displayOrder, chacun avec ses étapes dans l'ordre.
+// Contrairement à readDealStageAndPipelines(), une erreur de HubSpot remonte au lieu de donner une liste vide.
+export async function readDealPipelines(): Promise<DealPipeline[]> {
+  const data = await hubspotJson("/crm/v3/pipelines/deals");
+  const byOrder = (a: { displayOrder: number }, b: { displayOrder: number }) => a.displayOrder - b.displayOrder;
+  return ((data.results || []) as RawPipeline[])
+    .map((pipeline, index) => ({
+      id: String(pipeline.id),
+      label: pipeline.label,
+      displayOrder: typeof pipeline.displayOrder === "number" ? pipeline.displayOrder : index,
+      stages: (pipeline.stages || [])
+        .map((stage, stageIndex) => ({
+          id: String(stage.id),
+          label: stage.label,
+          displayOrder: typeof stage.displayOrder === "number" ? stage.displayOrder : stageIndex,
+          probability: stageProbability(stage),
+        }))
+        .sort(byOrder),
+    }))
+    .sort(byOrder);
+}
+
+// Les propriétés des transactions gando.pro, lues en plus de celles de la revue de pipeline.
+const GANDO_DEAL_PROPERTIES = ["gando_pipeline", "gando_etape", "offre", "closed_lost_reason"];
+const MAX_PIPELINE_DEALS = 10_000; // limite de la recherche HubSpot
+
+export type PipelineDeal = {
+  id: string;
+  properties: DealProperties;
+  createdAt: string | null;
+  company: { id: string; name: string; city: string } | null;
+  meetings: Array<{ start: string | null; outcome: string | null }>;
+  ownerName: string | null;
+};
+
+export function hubspotDealHref(portalId: number | null, id: string) {
+  return portalId ? `https://app.hubspot.com/contacts/${portalId}/record/0-3/${id}` : null;
+}
+
+// Les transactions d'un pipeline HubSpot (et, pour un pipeline gando.pro, d'un seul pipeline gando.pro
+// dans le pipeline technique), toutes pages, avec l'entreprise, les rendez-vous et le propriétaire.
+export async function searchDealsInPipeline({ pipelineId, gandoPipelineId }: { pipelineId: string; gandoPipelineId?: string }) {
+  await readCustomDealProperties();
+  const properties = [...new Set([...readyDealProperties(), ...GANDO_DEAL_PROPERTIES])];
+  const filters: Array<{ propertyName: string; operator: string; value: string }> = [
+    { propertyName: "pipeline", operator: "EQ", value: pipelineId },
+  ];
+  if (gandoPipelineId) filters.push({ propertyName: "gando_pipeline", operator: "EQ", value: gandoPipelineId });
+
+  const rows: HubSpotObject[] = [];
+  let after: string | undefined;
+  do {
+    const body: Record<string, unknown> = {
+      limit: 100,
+      properties,
+      filterGroups: [{ filters }],
+      sorts: [{ propertyName: "createdate", direction: "DESCENDING" }],
+    };
+    if (after) body.after = after;
+    const data = await hubspotJson("/crm/objects/2026-03/deals/search", { method: "POST", body: JSON.stringify(body) });
+    rows.push(...((data.results || []) as HubSpotObject[]));
+    after = data.paging?.next?.after ? String(data.paging.next.after) : undefined;
+  } while (after && rows.length < MAX_PIPELINE_DEALS);
+
+  const ids = rows.map(deal => String(deal.id));
+  const [owners, portalId, companyLinks, meetingLinks] = await Promise.all([
+    readOwners(), readPortalId(), batchAssociations(ids, "companies"), batchAssociations(ids, "meetings"),
+  ]);
+  const [companyRows, meetingRows] = await Promise.all([
+    batchRead("companies", [...companyLinks.values()].flat()),
+    batchRead("meetings", [...meetingLinks.values()].flat()),
+  ]);
+
+  const deals: PipelineDeal[] = rows.map(deal => {
+    const id = String(deal.id);
+    const p = deal.properties || {};
+    const companyId = companyLinks.get(id)?.[0] || p.associatedcompanyid || "";
+    const company = companyId ? companyRows.get(companyId) : undefined;
+    return {
+      id,
+      properties: p,
+      createdAt: p.createdate || deal.createdAt || null,
+      company: companyId ? { id: companyId, name: company?.properties?.name || "", city: company?.properties?.city || "" } : null,
+      meetings: (meetingLinks.get(id) || []).map(key => {
+        const m = meetingRows.get(key)?.properties;
+        return { start: m?.hs_meeting_start_time || m?.hs_timestamp || null, outcome: m?.hs_meeting_outcome || null };
+      }),
+      ownerName: (p.hubspot_owner_id && owners.get(p.hubspot_owner_id)) || null,
+    };
+  });
+  return { deals, portalId, truncated: Boolean(after) };
+}
+
+// Création d'une transaction, sur le modèle des créations de notes et de rendez-vous de processDealRoomAction.
+export async function createDeal(properties: Record<string, string>, associations: Array<{ id: string; associationTypeId: number }>) {
+  return await hubspotJson("/crm/objects/2026-03/deals", {
+    method: "POST",
+    body: JSON.stringify({
+      properties,
+      associations: associations.map(association => ({
+        to: { id: association.id },
+        types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: association.associationTypeId }],
+      })),
+    }),
+  }) as HubSpotObject;
+}
+
+export async function patchDealProperties(id: string, properties: Record<string, string>) {
+  return await hubspotJson(`/crm/objects/2026-03/deals/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ properties }),
+  }) as HubSpotObject;
+}
+
+// Lectures strictes (une erreur de HubSpot remonte) : elles servent à décider de ne pas créer de
+// doublon, une réponse vide par défaut serait dangereuse.
+export async function readDealsById(ids: string[], properties: string[]): Promise<HubSpotObject[]> {
+  const rows: HubSpotObject[] = [];
+  for (const inputIds of chunks(unique(ids))) {
+    const data = await hubspotJson("/crm/objects/2026-03/deals/batch/read", {
+      method: "POST",
+      body: JSON.stringify({ properties, inputs: inputIds.map(id => ({ id })) }),
+    });
+    rows.push(...((data.results || []) as HubSpotObject[]));
+  }
+  return rows;
+}
+
+// Les transactions associées à une entreprise, lues directement dans les associations (pas dans
+// l'index de recherche de HubSpot, qui peut avoir du retard).
+export async function readCompanyDealIds(companyId: string): Promise<string[]> {
+  const data = await hubspotJson("/crm/associations/2026-03/companies/deals/batch/read", {
+    method: "POST",
+    body: JSON.stringify({ inputs: [{ id: companyId }] }),
+  });
+  const ids: string[] = [];
+  for (const row of data.results || []) {
+    for (const target of row.to || []) {
+      const id = String(target.toObjectId || target.id || "");
+      if (id) ids.push(id);
+    }
+  }
+  return unique(ids);
+}
+
+export async function readCompanyNameAndCity(companyId: string): Promise<{ name: string; city: string } | null> {
+  const data = await hubspotJson("/crm/objects/2026-03/companies/batch/read", {
+    method: "POST",
+    body: JSON.stringify({ properties: ["name", "city"], inputs: [{ id: companyId }] }),
+  });
+  const company = ((data.results || []) as HubSpotObject[])[0];
+  return company ? { name: company.properties?.name || "", city: company.properties?.city || "" } : null;
+}
+
+export async function readDealContactIds(dealId: string): Promise<string[]> {
+  return (await batchAssociations([dealId], "contacts")).get(dealId) || [];
+}
+
+// Même appel que l'action « contact » de processDealRoomAction, avec le type d'association relevé dans le portail.
+export async function associateContactToDeal(dealId: string, contactId: string) {
+  await hubspotJson(`/crm/associations/2026-03/deals/${encodeURIComponent(dealId)}/contacts/${encodeURIComponent(contactId)}`, {
+    method: "POST",
+    body: JSON.stringify({ types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: ASSOCIATION_TYPES.dealToContactDefault }] }),
+  });
+}
+
+// Les champs de transaction qui existent dans HubSpot (pour vérifier la présence des champs gando.pro).
+export async function readDealPropertyNames(): Promise<Set<string>> {
+  const data = await hubspotJson("/crm/v3/properties/deals");
+  return new Set(((data.results || []) as Array<{ name: string }>).map(property => property.name));
+}
+
+export async function moveHubspotDealStage(id: string, stageId: string) {
+  return await processDealRoomAction(id, { action: "stage", stageId });
 }
