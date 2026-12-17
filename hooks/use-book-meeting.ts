@@ -37,10 +37,10 @@ async function requestJson(url: string, init: RequestInit, failure: string): Pro
 // Les trois routes de la chaîne, dans un seul objet : c'est ici (et dans les
 // lecteurs de lib/crm/meeting-booked.ts) que se corrige un écart avec une route.
 const meetingApi: MeetingApi = {
-  async ensureSegmentPipeline(listId) {
+  async ensureSegmentPipeline(listId, name) {
     const { body } = await requestJson(
       `/api/crm/segments/${encodeURIComponent(listId)}/pipeline`,
-      { method: "POST" },
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) },
       "Impossible de préparer le pipeline du segment.",
     );
     const pipeline = readPipeline(body);

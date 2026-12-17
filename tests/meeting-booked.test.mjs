@@ -261,8 +261,8 @@ function fakeApi({ pipeline = { id: "p1", name: "Loueurs Ouest" }, deal = { crea
   return {
     calls,
     api: {
-      async ensureSegmentPipeline(listId) {
-        calls.push(["pipeline", listId]);
+      async ensureSegmentPipeline(listId, name) {
+        calls.push(["pipeline", listId, name]);
         if (failures.pipeline) throw new Error(failures.pipeline);
         return pipeline;
       },
@@ -292,7 +292,7 @@ test("the meeting is booked in order: pipeline of the segment, deal, call result
   const { api, calls } = fakeApi();
   const result = await bookMeeting(SEGMENT_BOOKING, api);
   assert.deepEqual(calls, [
-    ["pipeline", "151"],
+    ["pipeline", "151", "Loueurs Ouest · Bilayl"],
     ["deal", { companyId: "c1", contactId: "11", pipelineId: "p1", startAt: "2026-12-17T13:00:00.000Z" }],
     ["status", "c1", { resultat: "RDV_POSE", contactId: "11", note: "RDV le 17/12/2026 à 14:00 avec Yann Le Goff (Gérant)." }],
   ]);
@@ -307,6 +307,16 @@ test("the pipeline of a segment is asked once, then remembered", async () => {
   assert.equal(calls.filter(call => call[0] === "pipeline").length, 1);
   assert.equal(calls.filter(call => call[0] === "deal").length, 2);
   assert.equal(calls.filter(call => call[0] === "deal")[1][1].pipelineId, "p1");
+});
+
+test("the pipeline of the segment is asked with the name of the segment: the route refuses a call without a name", async () => {
+  const { api, calls } = fakeApi();
+  await bookMeeting(SEGMENT_BOOKING, api);
+  assert.deepEqual(calls[0], ["pipeline", "151", "Loueurs Ouest · Bilayl"]);
+  // A segment whose name is not known sends an empty name, never `undefined`.
+  const unnamed = fakeApi();
+  await bookMeeting({ ...SEGMENT_BOOKING, pipeline: { kind: "segment", listId: "151" } }, unnamed.api);
+  assert.deepEqual(unnamed.calls[0], ["pipeline", "151", ""]);
 });
 
 test("a pipeline without a name takes the name of the segment", async () => {

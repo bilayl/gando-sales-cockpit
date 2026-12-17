@@ -308,8 +308,9 @@ export function readDealOutcome(body: unknown, httpStatus: number): DealOutcome 
 // ---------------------------------------------------------------------------
 
 export type MeetingApi = {
-  // TR-3. Rend le pipeline du segment, en le créant s'il n'existe pas encore.
-  ensureSegmentPipeline: (listId: string) => Promise<MeetingPipeline>;
+  // TR-3. Rend le pipeline du segment, en le créant s'il n'existe pas encore : la route
+  // veut le nom du segment dans le corps (400 sans nom).
+  ensureSegmentPipeline: (listId: string, name: string) => Promise<MeetingPipeline>;
   // TR-4. Crée la transaction, ou rend la transaction ouverte de l'entreprise dans ce pipeline.
   createDeal: (input: { companyId: string; contactId: string; pipelineId: string; startAt: string }) => Promise<DealOutcome>;
   // Epic 1. Enregistre le résultat d'appel « RDV posé ».
@@ -378,7 +379,7 @@ export async function bookMeeting(
       pipeline = known;
     } else {
       try {
-        pipeline = await api.ensureSegmentPipeline(booking.pipeline.listId);
+        pipeline = await api.ensureSegmentPipeline(booking.pipeline.listId, booking.pipeline.name ?? "");
       } catch (reason) {
         throw new MeetingStepError("pipeline", messageOf(reason, "Impossible de préparer le pipeline du segment."));
       }
