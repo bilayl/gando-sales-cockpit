@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   PhoneCall,
   Search,
+  SquareKanban,
 } from "lucide-react";
 import {
   Sidebar,
@@ -114,6 +115,7 @@ export function AppSidebar({
     { href: "/today", label: "Accueil", icon: Home },
     { href: "/sdr", label: "Ma journée SDR", icon: CalendarClock, visible: false },
     { href: "/prospection", label: "Prospection", icon: PhoneCall },
+    { href: "/transactions", label: "Transactions", icon: SquareKanban },
     { href: "/contacts", label: "Contacts", icon: ContactRound },
     { href: "/relances", label: "Relances", icon: AlarmClock, visible: false },
     { href: "/assistant-ia", label: "Assistant IA", icon: Bot, visible: false },
