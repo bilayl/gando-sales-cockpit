@@ -160,7 +160,7 @@ export function CompanyMultiFilter({ companies, owners, value, onChange }: Props
         type="button"
         variant={activeCount ? "secondary" : "outline"}
         size="sm"
-        className="h-9 gap-1.5"
+        className="h-9 gap-1.5 rounded-[6px] text-xs! font-semibold!"
         onClick={() => { setOpen(current => !current); setActiveKey(null); setSearch(""); }}
       >
         <Filter size={14} /> Filtres
