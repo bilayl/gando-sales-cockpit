@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tansta
 import {
   adjustCount,
   moveCard,
+  offerValue,
   readBoard,
   readPipelineGroups,
   removeCard,
@@ -91,7 +92,7 @@ export function useTransactionWrites(ref: string) {
   // Menu « Offre » : seule l'offre est écrite.
   const setOffer = useMutation({
     mutationFn: ({ card, offer }: { card: TransactionCard; offer: Offer }) =>
-      requestJson(`/api/crm/deals/${encodeURIComponent(card.id)}`, jsonInit("PATCH", { offre: offer }), "Impossible de changer l’offre."),
+      requestJson(`/api/crm/deals/${encodeURIComponent(card.id)}`, jsonInit("PATCH", { offre: offerValue(offer) }), "Impossible de changer l’offre."),
     onMutate: ({ card, offer }) => updateBoard(queryClient, ref, deals => setCardOffer(deals, card.id, offer)),
     onError: (_error, { card }) => updateBoard(queryClient, ref, deals => setCardOffer(deals, card.id, card.offer)),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.transactions.board(ref), refetchType: "none" }),

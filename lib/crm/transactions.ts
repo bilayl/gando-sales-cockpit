@@ -5,13 +5,12 @@
 // date ici : les libellés de rendez-vous viennent des routes (TR-4).
 //
 // Les routes lues et écrites (TR-4) :
-//   GET   /api/crm/pipelines                  les pipelines gando.pro et HubSpot, avec leur nombre de transactions
+//   GET   /api/crm/pipelines                  les pipelines gando.pro et HubSpot (sans nombre de transactions pour l'instant)
 //   GET   /api/crm/pipelines/[ref]/deals      les étapes et les cartes d'un pipeline
 //   POST  /api/crm/deals/[id]/stage           déplacement { stageKey }, perte { stageKey: "perdu", motif, detail }
 //   PATCH /api/crm/deals/[id]                 offre { offre }
-// Tout ce que l'on suppose de la forme de leurs réponses est lu à un seul endroit
-// (readPipelineGroups, readBoard, readCard) : un écart avec la route réelle se
-// corrige là et nulle part ailleurs.
+// La forme de leurs réponses est lue à un seul endroit (readPipelineGroups, readBoard,
+// readCard), selon les routes réelles de TR-4.
 
 import { DISCARD_REASONS, DISCARD_REASON_LABELS, type DiscardReason } from "./prospection";
 
@@ -25,7 +24,7 @@ export type PipelineSummary = {
   ref: string;          // la référence de l'adresse (?pipeline=) et de la route des cartes
   kind: PipelineKind;
   name: string;
-  count: number;        // nombre de transactions ouvertes
+  count: number | null; // nombre de transactions ; null tant que la route ne le donne pas : le sélecteur n'affiche alors que le nom
 };
 
 export type PipelineGroups = { gando: PipelineSummary[]; hubspot: PipelineSummary[] };
@@ -81,9 +80,14 @@ export function lostConfirmation(companyName: string): string {
   return `Transaction perdue. ${companyName || "L’entreprise"} passe en Écarté.`;
 }
 
-// « Loueurs Ouest · Bilayl · 7 »
+// « Loueurs Ouest · Bilayl · 7 », ou le nom seul quand le nombre n'est pas connu.
 export function pipelineLabel(pipeline: Pick<PipelineSummary, "name" | "count">): string {
-  return `${pipeline.name} · ${pipeline.count}`;
+  return pipeline.count === null ? pipeline.name : `${pipeline.name} · ${pipeline.count}`;
+}
+
+// L'offre telle que la route l'attend et la renvoie : en minuscules (flex, swift, custom).
+export function offerValue(offer: Offer): string {
+  return offer.toLowerCase();
 }
 
 // ---------------------------------------------------------------------------
@@ -97,109 +101,57 @@ function asRecord(value: unknown): Json | null {
 }
 
 function asText(value: unknown): string {
-  return typeof value === "string" ? value.trim() : typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+  return typeof value === "string" ? value.trim() : "";
 }
 
-function firstText(...values: unknown[]): string {
-  for (const value of values) {
-    const text = asText(value);
-    if (text) return text;
-  }
-  return "";
-}
-
-function asCount(value: unknown): number {
-  const count = Number(value);
-  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-}
-
-function kindOf(value: unknown): PipelineKind | null {
-  const text = asText(value).toLowerCase();
-  if (!text) return null;
-  return text.includes("hubspot") ? "hubspot" : "gando";
-}
-
-function readPipelineSummary(raw: unknown, fallbackKind: PipelineKind | null): PipelineSummary | null {
+function readPipelineSummary(raw: unknown, kind: PipelineKind): PipelineSummary | null {
   const record = asRecord(raw);
-  if (!record) return null;
-  const ref = firstText(record.ref, record.id, record.pipelineId, record.listId);
-  const kind = kindOf(record.kind ?? record.type ?? record.source) ?? fallbackKind;
-  if (!ref || !kind) return null;
-  return {
-    ref,
-    kind,
-    name: firstText(record.name, record.label) || ref,
-    count: asCount(record.count ?? record.dealCount ?? record.total ?? record.deals),
-  };
+  const ref = asText(record?.ref);
+  if (!record || !ref) return null;
+  const count = typeof record.count === "number" && Number.isFinite(record.count) && record.count >= 0 ? Math.floor(record.count) : null;
+  return { ref, kind, name: asText(record.name) || ref, count };
 }
 
-// Réponse de GET /api/crm/pipelines : { gando: [...], hubspot: [...] }, ou une liste
-// (tableau ou { pipelines: [...] }) dont chaque pipeline dit s'il est « gando » ou « hubspot ».
+// Réponse de GET /api/crm/pipelines : { gando: [{ ref, kind, id, name, stages }], hubspot: [...] }.
+// `ref` : l'identifiant du pipeline gando.pro, ou « hubspot:<identifiant> ».
 export function readPipelineGroups(body: unknown): PipelineGroups {
   const record = asRecord(body);
-  const groups: PipelineGroups = { gando: [], hubspot: [] };
-  const add = (list: unknown, fallbackKind: PipelineKind | null) => {
-    if (!Array.isArray(list)) return;
-    for (const raw of list) {
-      const pipeline = readPipelineSummary(raw, fallbackKind);
-      if (pipeline) groups[pipeline.kind].push(pipeline);
-    }
-  };
-  if (record && (Array.isArray(record.gando) || Array.isArray(record.hubspot))) {
-    add(record.gando, "gando");
-    add(record.hubspot, "hubspot");
-  } else {
-    add(Array.isArray(body) ? body : record?.pipelines, null);
-  }
-  return groups;
+  const read = (list: unknown, kind: PipelineKind) =>
+    Array.isArray(list) ? list.map(item => readPipelineSummary(item, kind)).filter((item): item is PipelineSummary => item !== null) : [];
+  return { gando: read(record?.gando, "gando"), hubspot: read(record?.hubspot, "hubspot") };
 }
 
+// L'offre de la route : flex, swift ou custom, en minuscules.
 function offerOf(value: unknown): Offer | null {
-  const text = asText(value).toLowerCase();
-  return OFFERS.find(offer => offer.toLowerCase() === text) ?? null;
+  const text = asText(value);
+  return OFFERS.find(offer => offerValue(offer) === text) ?? null;
 }
 
-function mentionKindOf(kind: unknown, label: string): MentionKind {
-  const text = asText(kind).toLowerCase();
-  if (text.includes("resched") || text.includes("reprogram")) return "reschedule";
-  if (text.includes("confirm")) return "confirm";
-  if (text.includes("upcoming") || text.includes("venir") || text === "rdv" || text === "meeting") return "upcoming";
-  const lower = label.toLowerCase();
-  if (lower.includes("reprogrammer")) return "reschedule";
-  if (lower.includes("confirmer")) return "confirm";
-  return "upcoming";
-}
-
+// La mention d'une carte : { kind: "planifie" | "a_reprogrammer" | "a_confirmer", label }.
 function readMention(value: unknown): TransactionCard["mention"] {
-  if (typeof value === "string") {
-    const label = value.trim();
-    return label ? { kind: mentionKindOf("", label), label } : null;
-  }
   const record = asRecord(value);
-  if (!record) return null;
-  const label = firstText(record.label, record.text);
-  return label ? { kind: mentionKindOf(record.kind ?? record.type, label), label } : null;
+  const label = asText(record?.label);
+  const kind = record?.kind === "a_reprogrammer" ? "reschedule" : record?.kind === "a_confirmer" ? "confirm" : record?.kind === "planifie" ? "upcoming" : null;
+  return kind && label ? { kind, label } : null;
 }
 
-// Une carte de GET /api/crm/pipelines/[ref]/deals (les champs à plat ou dans `company` / `owner`).
+// Une carte de GET /api/crm/pipelines/[ref]/deals :
+// { id, stageKey, companyName, city, offre, mention, nextStep, ownerName, hubspotHref, … }.
 export function readCard(raw: unknown): TransactionCard | null {
   const record = asRecord(raw);
-  if (!record) return null;
-  const id = firstText(record.id, record.dealId);
-  const stageKey = firstText(record.stageKey, record.stage, record.dealstage);
-  if (!id || !stageKey) return null;
-  const company = asRecord(record.company);
-  const owner = asRecord(record.owner);
+  const id = asText(record?.id);
+  const stageKey = asText(record?.stageKey);
+  if (!record || !id || !stageKey) return null;
   return {
     id,
     stageKey,
-    companyName: firstText(record.companyName, company?.name, record.name) || "Entreprise sans nom",
-    city: firstText(record.city, record.companyCity, company?.city),
-    offer: offerOf(record.offer ?? record.offre),
+    companyName: asText(record.companyName) || "Entreprise sans nom",
+    city: asText(record.city),
+    offer: offerOf(record.offre),
     mention: readMention(record.mention),
-    nextStep: firstText(record.nextStep, record.hsNextStep, record.hs_next_step),
-    ownerName: firstText(record.ownerName, owner?.name, [asText(owner?.firstName), asText(owner?.lastName)].filter(Boolean).join(" "), typeof record.owner === "string" ? record.owner : ""),
-    hubspotUrl: firstText(record.hubspotUrl, record.hubspot_url) || null,
+    nextStep: asText(record.nextStep),
+    ownerName: asText(record.ownerName),
+    hubspotUrl: asText(record.hubspotHref) || null,
   };
 }
 
@@ -219,25 +171,23 @@ function readStages(value: unknown): StageColumn[] {
   const stages: StageColumn[] = [];
   for (const raw of value) {
     const record = asRecord(raw);
-    if (!record) continue;
-    const key = firstText(record.key, record.stageKey, record.id);
-    if (key) stages.push({ key, label: firstText(record.label, record.name) || key });
+    const key = asText(record?.key);
+    if (key) stages.push({ key, label: asText(record?.label) || key });
   }
   return stages;
 }
 
-// Réponse de GET /api/crm/pipelines/[ref]/deals : { pipeline?, stages: [{ key, label }], deals: [...] }
-// (les cartes peuvent aussi s'appeler `cards`).
+// Réponse de GET /api/crm/pipelines/[ref]/deals : { stages: [{ key, label, … }], deals: [...], truncated }.
+// gando.pro : `key` est la clé d'étape ; HubSpot : l'identifiant de l'étape.
 export function readBoard(body: unknown, pipeline: Pick<PipelineSummary, "ref" | "kind" | "name">): PipelineBoard {
   const record = asRecord(body);
-  const list = Array.isArray(body) ? body : Array.isArray(record?.deals) ? record.deals : Array.isArray(record?.cards) ? record.cards : [];
+  const list = Array.isArray(record?.deals) ? record.deals : [];
   const deals = list.map(readCard).filter((card): card is TransactionCard => card !== null);
-  const routePipeline = asRecord(record?.pipeline);
   return {
     ref: pipeline.ref,
     kind: pipeline.kind,
-    name: firstText(routePipeline?.name, routePipeline?.label) || pipeline.name,
-    stages: stagesFor(pipeline.kind, readStages(record?.stages ?? routePipeline?.stages)),
+    name: pipeline.name,
+    stages: stagesFor(pipeline.kind, readStages(record?.stages)),
     deals,
   };
 }
@@ -339,6 +289,7 @@ export function setCardOffer(deals: readonly TransactionCard[], id: string, offe
 
 // Le nombre de transactions d'un pipeline dans le sélecteur (une perte le fait baisser de 1).
 export function adjustCount(groups: PipelineGroups, ref: string, delta: number): PipelineGroups {
-  const apply = (list: PipelineSummary[]) => list.map(pipeline => (pipeline.ref === ref ? { ...pipeline, count: Math.max(0, pipeline.count + delta) } : pipeline));
+  const apply = (list: PipelineSummary[]) =>
+    list.map(pipeline => (pipeline.ref === ref && pipeline.count !== null ? { ...pipeline, count: Math.max(0, pipeline.count + delta) } : pipeline));
   return { gando: apply(groups.gando), hubspot: apply(groups.hubspot) };
 }

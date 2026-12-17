@@ -25,6 +25,7 @@ const {
   LOST_INFO,
   lostConfirmation,
   pipelineLabel,
+  offerValue,
   readPipelineGroups,
   readCard,
   readBoard,
@@ -77,76 +78,96 @@ test("the messages of the lost window", () => {
   assert.equal(lostConfirmation("Mayenne Utilitaires"), "Transaction perdue. Mayenne Utilitaires passe en Écarté.");
 });
 
-test("the selector shows « nom · nombre »", () => {
+test("the selector shows « nom · nombre », or the name alone while the number is not known", () => {
   assert.equal(pipelineLabel({ name: "Loueurs Ouest · Bilayl", count: 7 }), "Loueurs Ouest · Bilayl · 7");
   assert.equal(pipelineLabel({ name: "Cible prio", count: 0 }), "Cible prio · 0");
+  assert.equal(pipelineLabel({ name: "Cible prio", count: null }), "Cible prio");
+});
+
+test("the offer goes to the route in lower case, as the route answers it", () => {
+  assert.deepEqual(OFFERS.map(offerValue), ["flex", "swift", "custom"]);
 });
 
 // ---------------------------------------------------------------------------
 // What the routes answer
 // ---------------------------------------------------------------------------
 
-test("the pipelines are read from two groups", () => {
-  const groups = readPipelineGroups({
-    gando: [{ ref: "g1", name: "Loueurs Ouest · Bilayl", count: 7 }],
-    hubspot: [{ id: 12, label: "Cible prio", dealCount: 23 }],
-  });
-  assert.deepEqual(groups.gando, [{ ref: "g1", kind: "gando", name: "Loueurs Ouest · Bilayl", count: 7 }]);
-  assert.deepEqual(groups.hubspot, [{ ref: "12", kind: "hubspot", name: "Cible prio", count: 23 }]);
+// The real answers of the routes (TR-4, on main).
+const GANDO_VIEW = { ref: "f44a2fd1-c1a5", kind: "gando", id: "f44a2fd1-c1a5", name: "Loueurs Ouest · Bilayl", stages: [{ key: "rdv_pose", label: "RDV posé", kind: "open" }, { key: "perdu", label: "Perdu", kind: "lost" }] };
+const HUBSPOT_VIEW = { ref: "hubspot:3954327765", kind: "hubspot", id: "3954327765", name: "Cible prio", stages: [{ key: "3954327766", label: "Contacté" }] };
+const REAL_CARD = {
+  id: "556437775549", stageKey: "rdv_pose", companyId: "481778488553", companyName: "Atlantic Location", city: "Nantes", offre: "swift",
+  mention: { kind: "a_reprogrammer", label: "Rendez-vous à reprogrammer" }, nextStep: "RDV prévu le 22/12/2026 à 14:28", ownerName: "Khoi Nguyen",
+  dealRoomHref: "/deal-room/556437775549", hubspotHref: "https://app.hubspot.com/contacts/147957432/record/0-3/556437775549",
+};
+
+test("the pipelines are read from the two groups of the route, by reference, without a number for now", () => {
+  const groups = readPipelineGroups({ gando: [GANDO_VIEW], hubspot: [HUBSPOT_VIEW] });
+  assert.deepEqual(groups.gando, [{ ref: "f44a2fd1-c1a5", kind: "gando", name: "Loueurs Ouest · Bilayl", count: null }]);
+  assert.deepEqual(groups.hubspot, [{ ref: "hubspot:3954327765", kind: "hubspot", name: "Cible prio", count: null }]);
 });
 
-test("the pipelines are read from one list that says which are gando.pro and which are HubSpot", () => {
-  const list = [{ ref: "g1", kind: "gando", name: "A", count: 1 }, { ref: "h1", type: "hubspot", name: "B", total: 2 }, { id: "x" }, null, "nope"];
-  for (const body of [list, { pipelines: list }]) {
-    const groups = readPipelineGroups(body);
-    assert.deepEqual(groups.gando.map(pipeline => pipeline.ref), ["g1"]);
-    assert.deepEqual(groups.hubspot.map(pipeline => [pipeline.ref, pipeline.count]), [["h1", 2]]);
-  }
+test("a number of deals is kept when the route gives one", () => {
+  const groups = readPipelineGroups({ gando: [{ ...GANDO_VIEW, count: 7 }], hubspot: [{ ...HUBSPOT_VIEW, count: 0 }] });
+  assert.equal(groups.gando[0].count, 7);
+  assert.equal(groups.hubspot[0].count, 0);
+  for (const bad of ["7", -1, Number.NaN, null]) assert.equal(readPipelineGroups({ gando: [{ ...GANDO_VIEW, count: bad }] }).gando[0].count, null, String(bad));
+});
+
+test("the group decides the kind: the variants once guessed are gone", () => {
+  assert.deepEqual(readPipelineGroups([{ ref: "g1", kind: "gando", name: "A" }]), { gando: [], hubspot: [] });
+  assert.deepEqual(readPipelineGroups({ pipelines: [{ ref: "g1", kind: "gando", name: "A" }] }), { gando: [], hubspot: [] });
+  assert.deepEqual(readPipelineGroups({ gando: [{ id: "x", label: "no ref" }] }), { gando: [], hubspot: [] });
+  assert.equal(readPipelineGroups({ hubspot: [{ ref: "h1", kind: "gando", name: "B" }] }).hubspot[0].kind, "hubspot");
 });
 
 test("nothing readable gives no pipeline", () => {
   assert.deepEqual(readPipelineGroups(null), { gando: [], hubspot: [] });
   assert.deepEqual(readPipelineGroups({ error: "x" }), { gando: [], hubspot: [] });
-  assert.deepEqual(readPipelineGroups({ gando: [{ name: "no ref" }] }), { gando: [], hubspot: [] });
+  assert.deepEqual(readPipelineGroups({ gando: [{ name: "no ref" }, null, "x"], hubspot: "x" }), { gando: [], hubspot: [] });
 });
 
-test("a card is read with its company, city, offer, mention, next step and owner", () => {
-  const read = readCard({
-    id: 501, stageKey: "rdv_pose", company: { name: "Atlantic Location", city: "Nantes" }, offre: "swift",
-    mention: { kind: "reschedule", label: "Rendez-vous à reprogrammer" }, hsNextStep: "Rappeler", owner: { name: "Khoi Nguyen" },
-    hubspotUrl: "https://app.hubspot.com/contacts/1/deal/501",
-  });
-  assert.deepEqual(read, {
-    id: "501", stageKey: "rdv_pose", companyName: "Atlantic Location", city: "Nantes", offer: "Swift",
-    mention: { kind: "reschedule", label: "Rendez-vous à reprogrammer" }, nextStep: "Rappeler", ownerName: "Khoi Nguyen",
-    hubspotUrl: "https://app.hubspot.com/contacts/1/deal/501",
+test("a card of the route is read with its company, city, offer, mention, next step, owner and HubSpot link", () => {
+  assert.deepEqual(readCard(REAL_CARD), {
+    id: "556437775549", stageKey: "rdv_pose", companyName: "Atlantic Location", city: "Nantes", offer: "Swift",
+    mention: { kind: "reschedule", label: "Rendez-vous à reprogrammer" }, nextStep: "RDV prévu le 22/12/2026 à 14:28", ownerName: "Khoi Nguyen",
+    hubspotUrl: "https://app.hubspot.com/contacts/147957432/record/0-3/556437775549",
   });
 });
 
-test("a flat card is read too, and the offer is matched without regard to case", () => {
-  const read = readCard({ id: "7", stage: "contrat_signe", companyName: "Bocage Auto", city: "Bressuire", offer: "CUSTOM", ownerName: "Bilayl" });
-  assert.equal(read.offer, "Custom");
-  assert.equal(read.companyName, "Bocage Auto");
-  assert.equal(read.stageKey, "contrat_signe");
-  assert.equal(read.mention, null);
-  assert.equal(read.nextStep, "");
-  assert.equal(readCard({ id: "7", stageKey: "x", offer: "Premium" }).offer, null);
+test("the link to HubSpot is the hubspotHref of the route, nothing when it has none", () => {
+  assert.equal(readCard({ ...REAL_CARD, hubspotHref: undefined }).hubspotUrl, null);
+  assert.equal(readCard({ ...REAL_CARD, hubspotHref: "" }).hubspotUrl, null);
+  // The name of the field before the route existed is not read any more.
+  assert.equal(readCard({ ...REAL_CARD, hubspotHref: undefined, hubspotUrl: "https://example.com" }).hubspotUrl, null);
 });
 
-test("a mention given as a text is read, its kind found from the words", () => {
-  assert.deepEqual(readCard({ id: "1", stageKey: "a", mention: "Rendez-vous à reprogrammer" }).mention, { kind: "reschedule", label: "Rendez-vous à reprogrammer" });
-  assert.deepEqual(readCard({ id: "1", stageKey: "a", mention: "Rendez-vous à confirmer" }).mention, { kind: "confirm", label: "Rendez-vous à confirmer" });
-  assert.deepEqual(readCard({ id: "1", stageKey: "a", mention: "RDV mer. 16/12 à 11 h 00" }).mention, { kind: "upcoming", label: "RDV mer. 16/12 à 11 h 00" });
-  assert.deepEqual(readCard({ id: "1", stageKey: "a", mention: { kind: "confirm", label: "x" } }).mention, { kind: "confirm", label: "x" });
-  assert.equal(readCard({ id: "1", stageKey: "a", mention: "  " }).mention, null);
-  assert.equal(readCard({ id: "1", stageKey: "a", mention: { kind: "upcoming" } }).mention, null);
+test("the offer of the route is flex, swift or custom in lower case; anything else is no offer", () => {
+  assert.equal(readCard({ ...REAL_CARD, offre: "flex" }).offer, "Flex");
+  assert.equal(readCard({ ...REAL_CARD, offre: "custom" }).offer, "Custom");
+  assert.equal(readCard({ ...REAL_CARD, offre: null }).offer, null);
+  for (const bad of ["Flex", "CUSTOM", "premium", "", 1, {}]) assert.equal(readCard({ ...REAL_CARD, offre: bad }).offer, null, JSON.stringify(bad));
+  assert.equal(readCard({ ...REAL_CARD, offre: undefined, offer: "Swift" }).offer, null);
 });
 
-test("a card without id or stage is not a card", () => {
+test("the three mentions of the route have their kind: planifie, a_reprogrammer, a_confirmer", () => {
+  const mention = kind => readCard({ ...REAL_CARD, mention: { kind, label: "x" } }).mention;
+  assert.deepEqual(mention("planifie"), { kind: "upcoming", label: "x" });
+  assert.deepEqual(mention("a_reprogrammer"), { kind: "reschedule", label: "x" });
+  assert.deepEqual(mention("a_confirmer"), { kind: "confirm", label: "x" });
+  for (const bad of ["reschedule", "confirm", "upcoming", "toString", "", undefined]) assert.equal(mention(bad), null, String(bad));
+  assert.equal(readCard({ ...REAL_CARD, mention: null }).mention, null);
+  assert.equal(readCard({ ...REAL_CARD, mention: { kind: "planifie", label: "  " } }).mention, null);
+  assert.equal(readCard({ ...REAL_CARD, mention: "Rendez-vous à confirmer" }).mention, null);
+});
+
+test("a card without id or stage is not a card, and an unnamed company gets a name", () => {
   assert.equal(readCard({ stageKey: "a" }), null);
   assert.equal(readCard({ id: "1" }), null);
+  assert.equal(readCard({ id: 1, stageKey: "a" }), null);
   assert.equal(readCard(null), null);
   assert.equal(readCard("x"), null);
+  assert.equal(readCard({ id: "1", stageKey: "a", companyName: "" }).companyName, "Entreprise sans nom");
 });
 
 test("a gando.pro board keeps the 4 columns of the template, a HubSpot board the stages of HubSpot in its order", () => {
@@ -157,17 +178,39 @@ test("a gando.pro board keeps the 4 columns of the template, a HubSpot board the
   assert.deepEqual(stagesFor("hubspot", []), []);
 });
 
-test("a board is read with its stages and its cards", () => {
+test("a board is read with its stages and its cards, as the route answers them", () => {
   const board = readBoard({
-    stages: [{ key: "s1", label: "Contacté" }, { id: "s2", name: "Réponse obtenue" }],
+    stages: [{ key: "s1", label: "Contacté" }, { key: "s2", label: "Réponse obtenue" }],
     deals: [{ id: "1", stageKey: "s1", companyName: "Azur Loc" }, { id: "2" }, { id: "3", stageKey: "s2", companyName: "Alsace Rent" }],
-  }, { ref: "h1", kind: "hubspot", name: "Cible prio" });
-  assert.equal(board.ref, "h1");
+    truncated: false,
+  }, { ref: "hubspot:3954327765", kind: "hubspot", name: "Cible prio" });
+  assert.equal(board.ref, "hubspot:3954327765");
   assert.equal(board.name, "Cible prio");
   assert.deepEqual(board.stages, [{ key: "s1", label: "Contacté" }, { key: "s2", label: "Réponse obtenue" }]);
   assert.deepEqual(board.deals.map(deal => deal.id), ["1", "3"]);
-  assert.deepEqual(readBoard({ cards: [{ id: "1", stageKey: "rdv_pose" }] }, { ref: "g1", kind: "gando", name: "N" }).deals.length, 1);
+  assert.equal(readBoard(null, { ref: "g1", kind: "gando", name: "N" }).deals.length, 0);
   assert.deepEqual(readBoard(null, { ref: "g1", kind: "gando", name: "N" }).stages, [...GANDO_STAGES]);
+});
+
+test("the cards of a board are the « deals » of the route, not « cards », and its stages are not read from elsewhere", () => {
+  const pipeline = { ref: "g1", kind: "gando", name: "N" };
+  assert.equal(readBoard({ cards: [{ id: "1", stageKey: "rdv_pose" }] }, pipeline).deals.length, 0);
+  assert.equal(readBoard([{ id: "1", stageKey: "rdv_pose" }], pipeline).deals.length, 0);
+  assert.deepEqual(readBoard({ stages: [{ id: "s1", name: "Contacté" }] }, { ref: "h1", kind: "hubspot", name: "N" }).stages, []);
+  assert.deepEqual(readBoard({ pipeline: { stages: [{ key: "s1", label: "A" }] } }, { ref: "h1", kind: "hubspot", name: "N" }).stages, []);
+});
+
+test("a real gando.pro board: the « perdu » stage of the route is not a column, the others keep the labels of the template", () => {
+  const board = readBoard({
+    stages: [
+      { key: "rdv_pose", label: "RDV posé", kind: "open" }, { key: "demo_api_teste", label: "Démo / API testé", kind: "open" },
+      { key: "contrat_signe", label: "Contrat signé", kind: "open", skippedForOffers: ["flex"] }, { key: "caution_creee", label: "Caution créée", kind: "won" },
+      { key: "perdu", label: "Perdu", kind: "lost" },
+    ],
+    deals: [REAL_CARD],
+  }, { ref: "f44a2fd1-c1a5", kind: "gando", name: "Loueurs Ouest · Bilayl" });
+  assert.deepEqual(board.stages, [...GANDO_STAGES]);
+  assert.equal(board.deals.length, 1);
 });
 
 // ---------------------------------------------------------------------------
@@ -281,4 +324,6 @@ test("a loss lowers the count of the pipeline in the selector, never below zero"
   assert.equal(lower.hubspot[0].count, 23);
   assert.equal(GROUPS.gando[0].count, 7);
   assert.equal(adjustCount({ gando: [{ ref: "g", kind: "gando", name: "n", count: 0 }], hubspot: [] }, "g", -1).gando[0].count, 0);
+  // A number that is not known stays unknown: a loss never turns it into 0 or -1.
+  assert.equal(adjustCount({ gando: [{ ref: "g", kind: "gando", name: "n", count: null }], hubspot: [] }, "g", -1).gando[0].count, null);
 });
