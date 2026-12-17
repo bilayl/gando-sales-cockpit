@@ -2,22 +2,28 @@
 
 import { useEffect } from "react";
 import {
+  createParser,
   parseAsArrayOf,
   parseAsString,
   parseAsStringLiteral,
   useQueryStates,
 } from "nuqs";
 import type { CompanyFilters, CompanyFilterKey } from "@/lib/company-multi-filters";
-import type { SdrWorkFilter } from "@/components/sdr-work-queue";
+import { DEFAULT_QUEUE_TAB, readQueueTab, type QueueTab } from "@/lib/prospection-queue-tabs";
 
-const workFilters = ["ACTIONABLE", "OPPORTUNITY", "SNOOZED", "EXCLUDED", "ALL"] as const;
 const views = ["table", "board"] as const;
 const SEGMENT_STORAGE_KEY = "gando-prospection-segment";
+
+// L'onglet de la file. Une ancienne valeur de l'adresse (ACTIONABLE, OPPORTUNITY…) est lue et traduite.
+const workTab = createParser<QueueTab>({
+  parse: value => readQueueTab(value),
+  serialize: value => value,
+});
 
 const parsers = {
   q: parseAsString.withDefault(""),
   segment: parseAsString.withDefault(""),
-  work: parseAsStringLiteral(workFilters).withDefault("ACTIONABLE"),
+  work: workTab.withDefault(DEFAULT_QUEUE_TAB),
   view: parseAsStringLiteral(views).withDefault("table"),
   zip: parseAsArrayOf(parseAsString).withDefault([]),
   city: parseAsArrayOf(parseAsString).withDefault([]),
@@ -92,8 +98,8 @@ export function useCompanyProspectionParams() {
       }
       return setParams({ segment: segment || null });
     },
-    workFilter: params.work as SdrWorkFilter,
-    setWorkFilter: (work: SdrWorkFilter) => setParams({ work }),
+    workTab: params.work,
+    setWorkTab: (work: QueueTab) => setParams({ work }),
     view: params.view,
     setView: (view: "table" | "board") => setParams({ view }),
     filters,
