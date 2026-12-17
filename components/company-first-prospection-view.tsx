@@ -20,6 +20,7 @@ import type { CockpitRole } from "@/components/cockpit-sidebar-shared";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useCompanies, type CompanyRecord as Company } from "@/hooks/queries/use-companies";
 import { useOwners, useSegments } from "@/hooks/queries/use-prospection-reference-data";
+import { useEnsureSegmentPipeline } from "@/hooks/queries/use-segment-pipeline";
 import { useCompanyProspectionParams } from "@/hooks/use-company-prospection-params";
 import { companyMatchesFilters } from "@/lib/company-multi-filters";
 import { describeProspection } from "@/lib/company-prospection-priority";
@@ -75,6 +76,7 @@ export function CompanyFirstProspectionView({ role }: { role?: CockpitRole }) {
 
   const companiesQuery = useCompanies(segmentId);
   const segmentsQuery = useSegments();
+  const ensureSegmentPipeline = useEnsureSegmentPipeline();
   const ownersQuery = useOwners();
 
   const companies = companiesQuery.data?.results ?? [];
@@ -160,6 +162,9 @@ export function CompanyFirstProspectionView({ role }: { role?: CockpitRole }) {
       .map(item => item.company);
     setSessionCompanies(sharedCandidates);
     setSessionOpen(true);
+    // Le pipeline du segment se crée au premier démarrage, sans retarder la session (en cas
+    // d'échec, un message discret ; « Toutes les entreprises » n'a pas de pipeline).
+    if (segmentId) ensureSegmentPipeline.mutate({ listId: segmentId, name: currentList?.name ?? "" });
   }
 
   function handleStatusChange(id: string, stage: CompanyStage, updated?: Record<string, string | null | undefined>) {

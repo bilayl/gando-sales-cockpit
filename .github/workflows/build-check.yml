@@ -31,5 +31,6 @@ jobs:
       - run: node --experimental-strip-types --test tests/prospection-edit-form.test.mjs
       - run: node --experimental-strip-types --test tests/status-change.test.mjs
       - run: node --experimental-strip-types --test tests/legacy-workflow.test.mjs
+      - run: node --experimental-strip-types --test tests/pipeline-rules.test.mjs
       - run: node --experimental-strip-types --test tests/prospection-queue-tabs.test.mjs
       - run: npm run build
