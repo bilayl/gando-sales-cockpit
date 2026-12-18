@@ -5,84 +5,131 @@ import { requireSDInternalAccess } from "@/lib/sd-room-access";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { createEmptySD04 } from "@/lib/sd-stage-content";
 import { computeQuickDealEconomics, type GandoEconomics } from "@/lib/quick-deal-economics";
-import type { PipelineReviewRow } from "@/lib/pipeline-review";
-
+import { emptyMeta, classifyStage, included, type PipelineReviewRow, type ReviewMeta } from "@/lib/pipeline-review";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-const probabilities: Record<string, number> = { SD01: .15, SD02: .3, SD03: .5, SD04: .75, SD05: .9 };
-const nextSteps: Record<string, string> = { SD01: "Qualifier le besoin", SD02: "Valider les données du client", SD03: "Valider la solution", SD04: "Obtenir la validation de la proposition", SD05: "Obtenir la signature du contrat" };
+const probabilities:Record<string,number>={SD01:.15,SD02:.3,SD03:.5,SD04:.75,SD05:.9};
+const suggestions:Record<string,string>={SD01:"Qualifier le besoin",SD02:"Valider les données du client",SD03:"Valider la solution",SD04:"Obtenir la validation de la proposition",SD05:"Obtenir la signature du contrat"};
 
-function estimate(content: unknown, version: number) {
-  if (!content || typeof content !== "object" || version <= 1) return null;
-  const raw = (content as Record<string, unknown>).gandoEconomics;
-  if (!raw || typeof raw !== "object") return null;
-  const values = raw as Record<string, unknown>;
-  const defaults = createEmptySD04().gandoEconomics;
-  const keys = Object.keys(defaults) as (keyof GandoEconomics)[];
-  if (!keys.every(key => typeof values[key] === "number" && Number.isFinite(values[key]) && Number(values[key]) >= 0)) return null;
-  // Do not count the untouched example supplied by the editor.
-  if (keys.every(key => values[key] === defaults[key])) return null;
-  const economics = values as GandoEconomics;
-  if (economics.averageDeposit <= 0 || economics.monthlyActivations <= 0 || economics.gandoRatePercent <= 0) return null;
-  return { ...computeQuickDealEconomics(economics), monthlyActivations: economics.monthlyActivations };
+function estimate(content:unknown,version:number){
+  if(!content||typeof content!=="object"||version<=1)return null;
+  const raw=(content as Record<string,unknown>).gandoEconomics;
+  if(!raw||typeof raw!=="object")return null;
+  const values=raw as Record<string,unknown>, defaults=createEmptySD04().gandoEconomics;
+  const keys=Object.keys(defaults) as (keyof GandoEconomics)[];
+  if(!keys.every(k=>typeof values[k]==="number"&&Number.isFinite(values[k])&&Number(values[k])>=0)||keys.every(k=>values[k]===defaults[k]))return null;
+  const economics=values as GandoEconomics;
+  if(economics.averageDeposit<=0||economics.monthlyActivations<=0||economics.gandoRatePercent<=0)return null;
+  return {...computeQuickDealEconomics(economics),monthlyActivations:economics.monthlyActivations};
 }
-
-export async function GET() {
-  try {
-    await requireSDInternalAccess();
-    const admin = getSupabaseAdmin();
-    const [crm, roomsResult, docsResult] = await Promise.all([
-      getPipelineReviewDeals(),
-      admin.from("deal_rooms").select("id,hubspot_deal_id,title,company_name,room_mode,status,current_stage,contract_signed_at,updated_at").neq("status", "archived").order("updated_at", { ascending: false }).limit(1000),
-      admin.from("sd_documents").select("room_id,code,status,version,content,published_content").in("code", ["SD04", "SD05"]).limit(2000),
-    ]);
-    if (roomsResult.error) throw roomsResult.error;
-    if (docsResult.error) throw docsResult.error;
-    const rooms = roomsResult.data || [];
-    const docs = docsResult.data || [];
-    const roomByCrm = new Map<string, typeof rooms[number]>();
-    for (const room of rooms) if (!roomByCrm.has(room.hubspot_deal_id)) roomByCrm.set(room.hubspot_deal_id, room);
-    const model = (roomId: string) => {
-      const doc = docs.find(d => d.room_id === roomId && d.code === "SD04");
-      return doc ? estimate(doc.content, Number(doc.version)) : null;
-    };
-    const rows: PipelineReviewRow[] = crm.results.map(deal => {
-      const room = roomByCrm.get(deal.id);
-      const economics = room ? model(room.id) : null;
-      return {
-        ...deal, crm: true, annual: deal.annual ?? economics?.annualGandoRevenue ?? null,
-        contribution: economics?.annualContribution ?? null,
-        source: deal.annual !== null ? "Potentiel annuel CRM" : economics ? "Simulation SD04" : null,
-        roomHref: room ? `/deal-room/${encodeURIComponent(room.hubspot_deal_id)}/sd` : null,
-      };
-    });
-    for (const room of rooms) {
-      if (!room.hubspot_deal_id.startsWith("standalone:") || room.contract_signed_at || docs.some(d => d.room_id === room.id && d.code === "SD05" && d.status === "validated")) continue;
-      const economics = model(room.id);
-      const stage = docs.some(d => d.room_id === room.id && d.code === "SD05" && d.status === "published") ? "SD05"
-        : docs.some(d => d.room_id === room.id && d.code === "SD04" && ["published","validated"].includes(d.status)) ? "SD04" : room.current_stage;
-      const suggestion = nextSteps[stage] || "Définir la prochaine action";
-      rows.push({
-        id: room.hubspot_deal_id, title: room.title, company: room.company_name, owner: null, stage,
-        pipeline: "Deal Room autonome", probability: probabilities[stage] ?? null, amount: null,
-        annual: economics?.annualGandoRevenue ?? null, contribution: economics?.annualContribution ?? null,
-        volume: null, source: economics ? "Simulation SD04" : null, closeDate: null, nextStep: null, dueAt: null,
-        blockers: [`Action suggérée : ${suggestion}`], href: null,
-        roomHref: `/deal-room/${encodeURIComponent(room.hubspot_deal_id)}/sd`, crm: false,
-      });
-    }
-    return Response.json({ rows, limited: crm.limited || rooms.length >= 1000 || docs.length >= 2000, generatedAt: new Date().toISOString() });
-  } catch (error) { return apiError(error); }
+function fail(message:string,status=400):never {throw Object.assign(new Error(message),{status});}
+async function pages(table:string,columns:string,filter:(q:any)=>any=(q)=>q){
+  const admin=getSupabaseAdmin(), rows:any[]=[];
+  for(let offset=0;offset<10000;offset+=500){
+    const {data,error}=await filter(admin.from(table).select(columns)).range(offset,offset+499);
+    if(error)throw new Error("Lecture "+table+" impossible : "+error.message);
+    rows.push(...(data||[]));
+    if((data||[]).length<500)return {rows,limited:false};
+  }
+  return {rows,limited:true};
 }
-
-export async function POST(request: NextRequest) {
-  try {
+async function loadRows(){
+  const [crm,roomsRes,docsRes,metaRes]=await Promise.all([
+    getPipelineReviewDeals(),
+    pages("deal_rooms","id,hubspot_deal_id,company_hubspot_id,title,company_name,room_mode,status,current_stage,contract_signed_at,created_by_email,crm_link,updated_at",q=>q.neq("status","archived").order("updated_at",{ascending:false}).order("id")),
+    pages("sd_documents","room_id,code,status,version,content,published_version,published_content",q=>q.in("code",["SD04","SD05"]).order("id")),
+    pages("pipeline_review_meta","deal_id,data",q=>q.order("deal_id")),
+  ]);
+  const rooms=roomsRes.rows, docs=docsRes.rows;
+  const metas=new Map<string,ReviewMeta>(metaRes.rows.map(x=>[x.deal_id,{...emptyMeta,...x.data}]));
+  const roomByCrm=new Map<string,any>();
+  for(const room of rooms)if(!roomByCrm.has(room.hubspot_deal_id))roomByCrm.set(room.hubspot_deal_id,room);
+  const crmIds=new Set(crm.results.map(r=>r.id));
+  const model=(roomId:string)=>{const d=docs.find(d=>d.room_id===roomId&&d.code==="SD04");return d?estimate(d.published_content??d.content,Number(d.published_content?d.published_version:d.version)):null;};
+  const signed=(room:any)=>Boolean(room?.contract_signed_at||docs.some(d=>d.room_id===room?.id&&d.code==="SD05"&&d.status==="validated"));
+  const rows:PipelineReviewRow[]=crm.results.map(deal=>{
+    const room=roomByCrm.get(deal.id), economics=room?model(room.id):null;
+    const lifecycle=deal.lifecycle==="lost"?"lost":signed(room)?"signed":deal.lifecycle;
+    return {...deal,lifecycle,probability:lifecycle==="signed"?1:deal.probability,signedAt:room?.contract_signed_at??deal.signedAt,
+      crm:true,annual:deal.annual??economics?.annualGandoRevenue??null,
+      contribution:economics?.annualContribution??null,volume:economics?.monthlyActivations??deal.volume,
+      source:deal.annual!==null?"Potentiel annuel CRM":economics?"Simulation SD04":null,
+      roomHref:room?"/deal-room/"+encodeURIComponent(room.hubspot_deal_id)+"/sd":"/deal-room/"+encodeURIComponent(deal.id)};
+  });
+  for(const room of rooms){
+    if(crmIds.has(room.hubspot_deal_id)||!room.hubspot_deal_id.startsWith("standalone:"))continue;
+    const economics=model(room.id), isSigned=signed(room);
+    const stage=isSigned?"Contrat signé":docs.some(d=>d.room_id===room.id&&d.code==="SD05"&&d.status==="published")?"SD05":
+      docs.some(d=>d.room_id===room.id&&d.code==="SD04"&&["published","validated"].includes(d.status))?"SD04":room.current_stage;
+    rows.push({id:room.hubspot_deal_id,title:room.title,company:room.company_name,owner:room.created_by_email||null,stage,
+      pipeline:"Deal Room autonome",probability:isSigned?1:probabilities[stage]??null,amount:null,annual:economics?.annualGandoRevenue??null,
+      contribution:economics?.annualContribution??null,source:economics?"Simulation SD04":null,volume:economics?.monthlyActivations??null,
+      closeDate:room.contract_signed_at??null,signedAt:room.contract_signed_at??null,lifecycle:isSigned?"signed":"open",
+      companyId:room.company_hubspot_id??null,nextStep:null,dueAt:null,blockers:[],suggestion:suggestions[stage]??null,href:null,
+      roomHref:"/deal-room/"+encodeURIComponent(room.hubspot_deal_id)+"/sd",crm:false});
+  }
+  const byId=new Map(rows.map(r=>[r.id,r]));
+  for(const row of rows){
+    const meta=metas.get(row.id)??{...emptyMeta};
+    row.meta=meta;
+    if(meta.ownerOverride)row.owner=meta.ownerOverride;
+    if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
+    if(meta.action&&!meta.actionDone){row.nextStep=meta.action;row.dueAt=meta.actionDue;}
+    if(meta.blocker)row.blockers=[...row.blockers,meta.blocker];
+    if(meta.parentId&&!byId.has(meta.parentId))row.blockers.push("Rattachement non résolu : vérifier le deal parent");
+  }
+  return {rows,limited:crm.limited||roomsRes.limited||docsRes.limited||metaRes.limited,generatedAt:new Date().toISOString()};
+}
+export async function GET(){
+  try{
     await requireSDInternalAccess();
-    const body = await request.json();
-    if (typeof body.id !== "string" || !/^\d+$/.test(body.id) || typeof body.nextStep !== "string" || !body.nextStep.trim() || typeof body.dueAt !== "string" || !Number.isFinite(Date.parse(body.dueAt))) {
-      return Response.json({ error: "Deal, prochaine action et échéance obligatoires." }, { status: 400 });
+    const [data,history]=await Promise.all([loadRows(),getSupabaseAdmin().from("pipeline_review_snapshots").select("id,created_at,created_by,rows").order("created_at",{ascending:false}).limit(12)]);
+    if(history.error)throw new Error(history.error.message);
+    return Response.json({...data,snapshots:history.data??[]});
+  }catch(error){return apiError(error);}
+}
+const dateValue=(v:unknown)=>{if(v===null||v==="")return null;if(typeof v!=="string"||!Number.isFinite(Date.parse(v)))fail("Date invalide.");return new Date(v).toISOString();};
+const short=(v:unknown,max=500)=>{if(v===null||v==="")return null;if(typeof v!=="string"||v.length>max)fail("Texte invalide.");return v.trim()||null;};
+function parseMeta(raw:any):ReviewMeta{
+  if(!raw||typeof raw!=="object")fail("Métadonnées invalides.");
+  const annual=raw.annualOverride;
+  if(annual!==null&&(typeof annual!=="number"||!Number.isFinite(annual)||annual<0||annual>1e9))fail("CA annuel invalide.");
+  if(!Number.isInteger(raw.rampMonths)||raw.rampMonths<1||raw.rampMonths>12)fail("Montée en charge : 1 à 12 mois.");
+  if(!["auto","include","exclude"].includes(raw.qualification))fail("Qualification invalide.");
+  if(typeof raw.actionDone!=="boolean")fail("Statut d’action invalide.");
+  return {annualOverride:annual,launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),rampMonths:raw.rampMonths,
+    ownerOverride:short(raw.ownerOverride,150),action:short(raw.action),actionDue:dateValue(raw.actionDue),actionOwner:short(raw.actionOwner,150),
+    actionResult:short(raw.actionResult,1000),actionDone:raw.actionDone,blocker:short(raw.blocker,1000),parentId:short(raw.parentId,200),qualification:raw.qualification};
+}
+export async function POST(request:NextRequest){
+  try{
+    const actor=await requireSDInternalAccess(), body=await request.json(), admin=getSupabaseAdmin();
+    // Legacy callers keep their original, explicit HubSpot task action.
+    if(!body.kind){
+      if(typeof body.id!=="string"||!/^\d+$/.test(body.id)||typeof body.nextStep!=="string"||!body.nextStep.trim()||typeof body.dueAt!=="string"||!Number.isFinite(Date.parse(body.dueAt)))fail("Deal, prochaine action et échéance obligatoires.");
+      return Response.json(await processDealRoomAction(body.id,{action:"next_step",nextStep:body.nextStep.trim(),dueAt:body.dueAt}));
     }
-    const result = await processDealRoomAction(body.id, { action: "next_step", nextStep: body.nextStep.trim(), dueAt: body.dueAt });
-    return Response.json(result);
-  } catch (error) { return apiError(error); }
+    const current=await loadRows();
+    if(body.kind==="snapshot"){
+      if(current.limited)fail("Lecture incomplète : revue non enregistrée.",409);
+      const rows=current.rows.filter(r=>included(r)||r.lifecycle==="signed");
+      const {data,error}=await admin.from("pipeline_review_snapshots").insert({created_by:actor,rows}).select("id,created_at").single();
+      if(error)throw new Error(error.message);
+      return Response.json({ok:true,snapshot:data});
+    }
+    if(body.kind!=="meta"||typeof body.id!=="string")fail("Action inconnue.");
+    const row=current.rows.find(r=>r.id===body.id);
+    if(!row||row.lifecycle==="lost")fail("Opportunité introuvable ou perdue.",404);
+    const meta=parseMeta(body.meta);
+    if(meta.action&&!meta.actionDone&&(!meta.actionDue||!meta.actionOwner))fail("Une action ouverte nécessite un responsable et une échéance.");
+    if(meta.firstActivation&&(row.lifecycle!=="signed"||Date.parse(meta.firstActivation)>Date.now()||(row.signedAt&&Date.parse(meta.firstActivation)<Date.parse(row.signedAt.slice(0,10)))))fail("Première caution : date passée et postérieure à la signature.");
+    if(meta.launchDate&&row.lifecycle!=="signed"&&row.closeDate&&meta.launchDate.slice(0,10)<row.closeDate.slice(0,10))fail("Activation prévue avant le closing.");
+    if(meta.parentId){
+      const parent=current.rows.find(r=>r.id===meta.parentId);
+      if(!parent||parent.id===row.id||parent.lifecycle==="lost"||parent.meta?.parentId||current.rows.some(r=>r.meta?.parentId===row.id))fail("Rattachement invalide : pas de chaîne ou de cycle.");
+    }
+    const {error}=await admin.from("pipeline_review_meta").upsert({deal_id:row.id,data:meta,updated_by:actor,updated_at:new Date().toISOString()},{onConflict:"deal_id"});
+    if(error)throw new Error(error.message);
+    return Response.json({ok:true});
+  }catch(error){return apiError(error);}
 }
