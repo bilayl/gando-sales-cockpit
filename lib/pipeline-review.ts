@@ -1,5 +1,25 @@
+export type ReviewEconomicInput = {
+  eligibleMonthly:number|null; adoptionPercent:number|null; averageDeposit:number|null; ratePercent:number|null;
+  partnerPercent:number|null; subscription:number|null; collectionRevenue:number|null;
+  insurancePercent:number|null; paymentPercent:number|null; paymentFixed:number|null; royalty:number|null; lossPercent:number|null;
+};
+export const emptyEconomic:ReviewEconomicInput={
+  eligibleMonthly:null,adoptionPercent:null,averageDeposit:null,ratePercent:null,
+  partnerPercent:null,subscription:0,collectionRevenue:0,insurancePercent:null,paymentPercent:null,paymentFixed:null,royalty:null,lossPercent:null
+};
+export function reviewEconomics(model:ReviewEconomicInput){
+  const valid=(v:number|null)=>v!==null&&Number.isFinite(v)&&v>=0;
+  if(![model.eligibleMonthly,model.adoptionPercent,model.averageDeposit,model.ratePercent,model.subscription,model.collectionRevenue].every(valid))return null;
+  const volume=model.eligibleMonthly!*model.adoptionPercent!/100;
+  const secured=volume*model.averageDeposit!, fee=secured*model.ratePercent!/100;
+  const monthlyRevenue=fee+model.subscription!+model.collectionRevenue!;
+  const costInputs=[model.partnerPercent,model.insurancePercent,model.paymentPercent,model.paymentFixed,model.royalty,model.lossPercent];
+  const contribution=costInputs.every(valid)?monthlyRevenue-secured*model.insurancePercent!/100-volume*((model.averageDeposit!*(model.ratePercent!+model.partnerPercent!)/100)*model.paymentPercent!/100+model.paymentFixed!+model.royalty!)-secured*model.lossPercent!/100:null;
+  return {volume,monthlyRevenue,annual:monthlyRevenue*12,contribution:contribution===null?null:contribution*12};
+}
 export type ReviewMeta = {
   annualOverride: number | null;
+  model: ReviewEconomicInput | null;
   launchDate: string | null;
   closeOverride: string | null;
   firstActivation: string | null;
@@ -26,10 +46,11 @@ export type PipelineReviewRow = {
   companyId?: string | null; crmStageKey?: string | null;
   crmOwnerId?: string | null; crmTaskId?: string | null; crmTaskTitle?: string | null;
   meta?: ReviewMeta; suggestion?: string | null;
+  sourceModel?: ReviewEconomicInput | null;
   actualActivation?: string | null; activationSource?: "Gando" | "Déclarée" | null; activationCount?: number | null;
 };
 export const emptyMeta: ReviewMeta = {
-  annualOverride:null,closeOverride:null,launchDate:null,firstActivation:null,accountId:null,rampMonths:3,ownerOverride:null,
+  annualOverride:null,model:null,closeOverride:null,launchDate:null,firstActivation:null,accountId:null,rampMonths:3,ownerOverride:null,
   action:null,actionDue:null,actionOwner:null,actionResult:null,actionDone:false,
   blocker:null,parentId:null,qualification:"auto",
 };
