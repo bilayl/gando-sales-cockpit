@@ -1,116 +1,158 @@
 "use client";
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, CalendarClock, RefreshCw, Search, PencilLine } from "lucide-react";
+import { ArrowUpRight, CalendarCheck, CalendarClock, ChartNoAxesCombined, RefreshCw, Rocket, Search, PencilLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { actionStatus, weighted, type PipelineReviewRow } from "@/lib/pipeline-review";
-
-const euro = (value: number | null) => value === null ? "—" : new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 0 }).format(value);
-const date = (value: string | null) => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value)) : "—";
-const statusLabels = { missing: "Action manquante", undated: "Sans échéance", late: "En retard", week: "Cette semaine", planned: "Planifiée" };
-const selectClass = "h-10 rounded-md border border-input bg-background px-3 text-sm";
-const sum = (values: (number | null)[]) => values.reduce<number>((total, n) => total + (n ?? 0), 0);
-const metric = (values: (number | null)[]) => values.some(n => n !== null) ? euro(sum(values)) : "—";
-
-export function PipelineReview() {
-  const [rows, setRows] = useState<PipelineReviewRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [limited, setLimited] = useState(false);
-  const [updated, setUpdated] = useState("");
-  const [query, setQuery] = useState("");
-  const [owner, setOwner] = useState("");
-  const [pipeline, setPipeline] = useState("");
-  const [filter, setFilter] = useState("all");
-  const [sort, setSort] = useState("priority");
-  const [edit, setEdit] = useState<PipelineReviewRow | null>(null);
-  const [step, setStep] = useState("");
-  const [due, setDue] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [now, setNow] = useState(0);
-
-  const load = useCallback(async () => {
-    setLoading(true); setError("");
-    try {
-      const response = await fetch("/api/deals/pipeline-review", { cache: "no-store" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || data.error || "Chargement impossible");
-      setRows(data.rows); setUpdated(data.generatedAt); setLimited(data.limited); setNow(Date.now());
-    } catch (e) { setError(e instanceof Error ? e.message : "Chargement impossible"); }
-    finally { setLoading(false); }
-  }, []);
-  useEffect(() => { void load(); }, [load]);
-
-  const owners = [...new Set(rows.map(r => r.owner).filter((v): v is string => !!v))].sort();
-  const pipelines = [...new Set(rows.map(r => r.pipeline))].sort();
-  const scoped = useMemo(() => rows.filter(r =>
-    (!owner || r.owner === owner) && (!pipeline || r.pipeline === pipeline) &&
-    (!query.trim() || [r.title, r.company, r.stage, r.nextStep, r.owner].join(" ").toLowerCase().includes(query.trim().toLowerCase()))
-  ), [rows, owner, pipeline, query]);
-  const needsAction = (r: PipelineReviewRow) => ["missing", "undated", "late"].includes(actionStatus(r, now));
-  const visible = scoped.filter(r => filter === "all" || (filter === "urgent" && needsAction(r)) || (filter === "unpriced" && r.annual === null) || (filter === "week" && actionStatus(r, now) === "week"))
-    .sort((a,b) => sort === "revenue" ? (b.annual ?? -1) - (a.annual ?? -1) : sort === "close" ? (Date.parse(a.closeDate || "") || Infinity) - (Date.parse(b.closeDate || "") || Infinity) : Number(needsAction(b)) - Number(needsAction(a)) || (weighted(b.annual,b.probability) ?? -1) - (weighted(a.annual,a.probability) ?? -1));
-  const stages = [...new Set(scoped.map(r => r.stage))].map(stage => {
-    const items = scoped.filter(r => r.stage === stage);
-    return { stage, count: items.length, annual: sum(items.map(r => r.annual)), priced: items.some(r => r.annual !== null) };
-  }).sort((a,b) => b.annual - a.annual);
-  const maxStage = Math.max(1,...stages.map(s => s.annual));
-  const urgent = scoped.filter(needsAction).length;
-  const priced = scoped.filter(r => r.annual !== null).length;
-  const weightedCount = scoped.filter(r => weighted(r.annual,r.probability) !== null).length;
-
-  function openEdit(row: PipelineReviewRow) {
-    setEdit(row); setStep(row.nextStep || ""); setDue(""); setSaveError(""); setNotice("");
+import { Card } from "@/components/ui/card";
+import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter } from "@/components/ui/dialog";
+import { PageHeader } from "@/components/cockpit/page-header";
+import { emptyMeta, included, qualified, weighted, actionStatus, forecast, monthSeries, totalKnown, snapshotDelta, type PipelineReviewRow,type ReviewMeta,type ReviewSnapshot,type Scenario } from "@/lib/pipeline-review";
+const euro=(v:number|null|undefined)=>v==null?"—":new Intl.NumberFormat("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:0}).format(v);
+const date=(v:string|null|undefined)=>v&&Number.isFinite(Date.parse(v))?new Intl.DateTimeFormat("fr-FR",{day:"numeric",month:"short",year:"numeric",timeZone:"Europe/Paris"}).format(new Date(v)):"—";
+const statusLabels={missing:"Action manquante",undated:"Sans échéance",late:"En retard",week:"Cette semaine",planned:"Planifiée"};
+const selectClass="h-9 rounded-md border border-input bg-background px-2.5 text-sm";
+const labelClass="grid gap-1.5 text-xs font-medium";
+const inputDay=(s:string|null|undefined)=>s?.slice(0,10)||"";
+const urgent=(r:PipelineReviewRow,now:number)=>["missing","undated","late"].includes(actionStatus(r,now));
+const metric=(rows:PipelineReviewRow[],key:"annual"|"contribution")=>totalKnown(rows.map(r=>r[key]));
+type Tab="overview"|"review"|"activation";
+function Metric({label,value,detail}:{label:string;value:string;detail:string}){
+  return <Card className="p-4"><p className="text-xs font-medium text-muted-foreground">{label}</p><p className="mt-2 text-[26px] font-semibold tracking-tight tabular-nums">{value}</p><p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{detail}</p></Card>;
+}
+function RowStatus({row,now}:{row:PipelineReviewRow;now:number}){
+  const s=actionStatus(row,now);return <span className={"inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] "+(urgent(row,now)?"bg-amber-500/10 text-amber-700 dark:text-amber-300":"bg-muted text-muted-foreground")}><CalendarClock className="size-3"/>{statusLabels[s]}</span>;
+}
+export function PipelineReview(){
+  const [rows,setRows]=useState<PipelineReviewRow[]>([]),[snapshots,setSnapshots]=useState<ReviewSnapshot[]>([]);
+  const [loading,setLoading]=useState(true),[error,setError]=useState(""),[notice,setNotice]=useState(""),[limited,setLimited]=useState(false),[updated,setUpdated]=useState("");
+  const [tab,setTab]=useState<Tab>("overview"),[query,setQuery]=useState(""),[owner,setOwner]=useState(""),[pipeline,setPipeline]=useState(""),[filter,setFilter]=useState("all"),[sort,setSort]=useState("priority");
+  const [horizon,setHorizon]=useState(6),[scenario,setScenario]=useState<Scenario>("central"),[page,setPage]=useState(1);
+  const [edit,setEdit]=useState<PipelineReviewRow|null>(null),[draft,setDraft]=useState<ReviewMeta>({...emptyMeta}),[saveError,setSaveError]=useState(""),[saving,setSaving]=useState(false);
+  const [snapshotOpen,setSnapshotOpen]=useState(false),[historyId,setHistoryId]=useState<string|null>(null);
+  const now=updated?Date.parse(updated):0;
+  const load=useCallback(async()=>{
+    setLoading(true);setError("");
+    try{const response=await fetch("/api/deals/pipeline-review",{cache:"no-store"}),data=await response.json();
+      if(!response.ok)throw new Error(data.message||data.error||"Chargement impossible");
+      setRows(data.rows);setSnapshots(data.snapshots||[]);setUpdated(data.generatedAt);setLimited(Boolean(data.limited));
+    }catch(e){setError(e instanceof Error?e.message:"Chargement impossible");}finally{setLoading(false);}
+  },[]);
+  useEffect(()=>{void load();},[load]);
+  const owners=[...new Set(rows.map(r=>r.owner).filter((x):x is string=>!!x))].sort();
+  const pipelines=[...new Set(rows.map(r=>r.pipeline))].sort();
+  const scoped=useMemo(()=>rows.filter(r=>(!owner||(owner==="__none"? !r.owner:r.owner===owner))&&(!pipeline||r.pipeline===pipeline)&&(!query.trim()||[r.title,r.company,r.stage,r.nextStep,r.owner].join(" ").toLowerCase().includes(query.trim().toLowerCase()))),[rows,owner,pipeline,query]);
+  const deals=scoped.filter(included),signed=scoped.filter(r=>r.lifecycle==="signed"),excluded=scoped.filter(r=>r.lifecycle==="open"&&!included(r));
+  const visible=(tab==="activation"?signed:filter==="excluded"?excluded:deals.filter(r=>filter==="urgent"?urgent(r,now):filter==="week"?actionStatus(r,now)==="week":filter==="unpriced"?r.annual===null:filter==="undated"?!r.meta?.launchDate||!r.closeDate:filter==="unassigned"?!r.owner:true)).sort((a,b)=>sort==="revenue"?(b.annual??-1)-(a.annual??-1):sort==="close"?(Date.parse(a.closeDate||"")||Infinity)-(Date.parse(b.closeDate||"")||Infinity):Number(urgent(b,now))-Number(urgent(a,now))||(weighted(b.annual,b.probability)??-1)-(weighted(a.annual,a.probability)??-1)||a.company.localeCompare(b.company));
+  const pageCount=Math.max(1,Math.ceil(visible.length/25)),currentPage=Math.min(page,pageCount);
+  const months=monthSeries(new Date(now||Date.now()),horizon);
+  const forecastRows=[...deals,...signed.filter(r=>!r.meta?.parentId&&r.meta?.qualification!=="exclude")];
+  const forecastValues=months.map(month=>totalKnown(forecastRows.map(r=>forecast(r,month,scenario))));
+  const max=Math.max(1,...forecastValues.map(n=>n??0));
+  const forecastKnown=forecastRows.filter(r=>forecast(r,months[0],scenario)!==null).length;
+  const priced=deals.filter(r=>r.annual!==null).length,active=signed.filter(r=>!!r.meta?.firstActivation),pending=signed.filter(r=>!r.meta?.firstActivation);
+  const delays=active.filter(r=>r.signedAt&&r.meta?.firstActivation).map(r=>Math.max(0,Math.round((Date.parse(r.meta!.firstActivation!)-Date.parse(r.signedAt!))/86400000)));
+  const last=snapshots[0],delta=last?snapshotDelta(last.rows,rows):null;
+  const detail=snapshots.find(s=>s.id===historyId);
+  const stageGroups=[...new Set(deals.map(r=>r.stage))].map(stage=>{const group=deals.filter(r=>r.stage===stage);return {stage,count:group.length,value:metric(group,"annual")};}).sort((a,b)=>(b.value??-1)-(a.value??-1));
+  const stageMax=Math.max(1,...stageGroups.map(s=>s.value??0));
+  function openEdit(row:PipelineReviewRow){
+    setEdit(row);setDraft({...emptyMeta,...row.meta,action:row.meta?.action??row.nextStep,actionDue:row.meta?.actionDue??row.dueAt,actionOwner:row.meta?.actionOwner??row.owner});
+    setSaveError("");setNotice("");
   }
-  async function save() {
-    if (!edit || !step.trim() || !due || saving) return;
-    setSaving(true); setSaveError("");
-    try {
-      const response = await fetch("/api/deals/pipeline-review", { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({id:edit.id,nextStep:step.trim(),dueAt:new Date(due).toISOString()}) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || data.error || "Enregistrement impossible");
-      setEdit(null); setNotice("Prochaine action enregistrée et tâche HubSpot créée."); await load();
-    } catch(e) { setSaveError(e instanceof Error ? e.message : "Enregistrement impossible"); }
-    finally { setSaving(false); }
+  function change<K extends keyof ReviewMeta>(key:K,value:ReviewMeta[K]){setDraft(prev=>({...prev,[key]:value}));}
+  async function send(body:unknown){
+    setSaving(true);setSaveError("");setNotice("");
+    try{const response=await fetch("/api/deals/pipeline-review",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)}),data=await response.json();
+      if(!response.ok)throw new Error(data.message||data.error||"Enregistrement impossible");
+      setEdit(null);setSnapshotOpen(false);setNotice("Enregistré dans le Cockpit.");await load();
+    }catch(e){setSaveError(e instanceof Error?e.message:"Enregistrement impossible");}finally{setSaving(false);}
   }
-
   return <div className="mx-auto max-w-[1680px] px-4 py-6 lg:px-7">
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div><p className="text-[11px] font-bold uppercase tracking-widest text-primary">Gando · Closing</p><h1 className="mt-1 text-3xl font-black tracking-tight">Pipeline review</h1><p className="mt-1 text-sm text-muted-foreground">Combien peut rapporter le pipeline et que faut-il faire pour signer ?</p></div>
-      <Button variant="outline" disabled={loading} onClick={() => void load()}><RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`}/> Actualiser</Button>
+    <PageHeader eyebrow="Deals · Closing" title="Pipeline review" description="Prioriser les opportunités, prévoir les revenus et suivre le passage à l’usage." actions={<Button variant="outline" disabled={loading} onClick={()=>void load()}><RefreshCw className={loading?"animate-spin":""}/>Actualiser</Button>}/>
+    <div className="mt-5 flex gap-1 overflow-x-auto border-b border-border">
+      {([{id:"overview",label:"Vue d’ensemble",icon:ChartNoAxesCombined},{id:"review",label:"Revue hebdomadaire",icon:CalendarCheck},{id:"activation",label:"Activation",icon:Rocket}] as const).map(t=><button key={t.id} type="button" onClick={()=>{setTab(t.id);setPage(1);setFilter("all");}} className={"flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium "+(tab===t.id?"border-primary text-primary":"border-transparent text-muted-foreground hover:text-foreground")}><t.icon className="size-4"/>{t.label}</button>)}
     </div>
-    {error && <div role="alert" className="mb-4 rounded-lg border border-rose-500/30 p-3 text-sm text-rose-600">{error}{updated ? " · Dernières données conservées." : ""}</div>}
-    {limited && <p className="mb-4 text-sm text-amber-600">Limite de lecture atteinte : le pipeline affiché peut être incomplet.</p>}
-    {notice && <p role="status" className="mb-4 rounded-lg border border-emerald-500/30 p-3 text-sm text-emerald-600">{notice}</p>}
-    {loading && !updated ? <p className="py-12 text-center text-sm text-muted-foreground">Chargement du pipeline…</p> : error && !updated ? null : <>
-    <div className="mb-4 flex flex-wrap gap-2">
-      <div className="relative min-w-56 flex-1"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground"/><Input className="pl-9" placeholder="Rechercher un deal…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-      <select aria-label="Commercial" className={selectClass} value={owner} onChange={e=>setOwner(e.target.value)}><option value="">Tous les commerciaux</option>{owners.map(v=><option key={v}>{v}</option>)}</select>
-      <select aria-label="Pipeline" className={selectClass} value={pipeline} onChange={e=>setPipeline(e.target.value)}><option value="">Tous les pipelines</option>{pipelines.map(v=><option key={v}>{v}</option>)}</select>
-    </div>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {[
-        {label:"CA annuel potentiel",value:metric(scoped.map(r=>r.annual)),sub:`${priced}/${scoped.length} deals chiffrés · régime établi`},
-        {label:"CA mensuel potentiel",value:metric(scoped.map(r=>r.annual === null ? null : r.annual / 12)),sub:"CA annuel / 12, pas du CA acquis"},
-        {label:"Forecast annuel pondéré",value:metric(scoped.map(r=>weighted(r.annual,r.probability))),sub:`${weightedCount} deals · potentiel × probabilité`},
-        {label:"Actions à sécuriser",value:String(urgent),sub:"En retard, sans action ou sans échéance"},
-      ].map(k=><div key={k.label} className="rounded-xl border border-border bg-card p-4"><p className="text-xs font-medium text-muted-foreground">{k.label}</p><p className="mt-2 text-2xl font-black tabular-nums">{k.value}</p><p className="mt-1 text-xs text-muted-foreground">{k.sub}</p></div>)}
-    </div>
-    <div className="mt-4 grid gap-3 lg:grid-cols-[1fr_2fr]">
-      <div className="rounded-xl border border-border bg-card p-4"><h2 className="text-sm font-bold">Valeur CRM & rentabilité</h2><dl className="mt-4 space-y-3 text-sm"><div className="flex justify-between gap-2"><dt className="text-muted-foreground">Montants des deals CRM</dt><dd className="font-semibold">{metric(scoped.map(r=>r.amount))}</dd></div><div className="flex justify-between gap-2"><dt className="text-muted-foreground">Contribution annuelle SD04</dt><dd className="font-semibold">{metric(scoped.map(r=>r.contribution))}</dd></div><div className="flex justify-between gap-2"><dt className="text-muted-foreground">Deals à chiffrer</dt><dd className="font-semibold">{scoped.length-priced}</dd></div></dl><p className="mt-3 text-xs leading-5 text-muted-foreground">Montants CRM séparés du CA annuel. Contribution indicative, après assurance et paiement du modèle SD04, hors autres coûts.</p></div>
-      <div className="rounded-xl border border-border bg-card p-4"><h2 className="mb-3 text-sm font-bold">Potentiel par étape</h2><div className="max-h-48 space-y-3 overflow-y-auto">{stages.length ? stages.map(s=><div key={s.stage}><div className="mb-1 flex justify-between gap-2 text-xs"><span>{s.stage} · {s.count}</span><strong>{s.priced ? euro(s.annual) : "À chiffrer"}</strong></div><div className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{width:Math.max(0,s.annual/maxStage*100)+"%"}}/></div></div>) : <p className="text-sm text-muted-foreground">Aucun deal.</p>}</div></div>
-    </div>
-    <div className="mt-6 flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-bold">Revue des opportunités <span className="text-sm font-normal text-muted-foreground">({visible.length})</span></h2><div className="flex flex-wrap gap-2"><select aria-label="Filtre actions" value={filter} onChange={e=>setFilter(e.target.value)} className={selectClass}><option value="all">Tous les deals</option><option value="urgent">Actions à sécuriser</option><option value="week">À faire cette semaine</option><option value="unpriced">À chiffrer</option></select><select aria-label="Tri" value={sort} onChange={e=>setSort(e.target.value)} className={selectClass}><option value="priority">Priorité d’action</option><option value="revenue">CA annuel décroissant</option><option value="close">Date de closing</option></select></div></div>
-    <div className="mt-3 overflow-x-auto rounded-xl border border-border bg-card"><table className="w-full min-w-[1150px] text-left text-sm"><thead className="border-b border-border bg-muted/30 text-xs text-muted-foreground"><tr>{["Deal / commercial","Étape / probabilité","CA mensuel","CA annuel / pondéré","Closing","Next step / échéance","Blocages",""].map((h,i)=><th key={i} className="px-3 py-3 font-semibold">{h}</th>)}</tr></thead><tbody>
-      {visible.map(r=>{const status=actionStatus(r,now);return <tr key={r.id} className="border-b border-border last:border-0 align-top hover:bg-muted/20"><td className="max-w-56 px-3 py-4"><div className="font-bold">{r.company}</div><div className="text-xs text-muted-foreground">{r.title} · {r.owner || "Non assigné"}</div></td><td className="px-3 py-4"><div className="font-medium">{r.stage}</div><div className="text-xs text-muted-foreground">{r.probability === null ? "Probabilité inconnue" : Math.round(r.probability*100)+" %"}</div></td><td className="whitespace-nowrap px-3 py-4 font-semibold">{euro(r.annual===null?null:r.annual/12)}</td><td className="whitespace-nowrap px-3 py-4"><div className="font-bold">{r.annual===null?"À chiffrer":euro(r.annual)}</div><div className="text-xs text-muted-foreground">{euro(weighted(r.annual,r.probability))} pondéré</div><div className="text-[10px] text-muted-foreground">{r.source}</div></td><td className="whitespace-nowrap px-3 py-4">{date(r.closeDate)}</td><td className="min-w-52 max-w-72 px-3 py-4"><div className="font-medium">{r.nextStep || "Non définie"}</div><div className={`mt-1 flex items-center gap-1 text-xs ${["missing","undated","late"].includes(status)?"text-amber-600":"text-muted-foreground"}`}><CalendarClock className="h-3.5 w-3.5"/>{statusLabels[status]} · {date(r.dueAt)}</div>{r.crm && <button className="mt-2 flex items-center gap-1 text-xs font-semibold text-primary hover:underline" onClick={()=>openEdit(r)}><PencilLine className="h-3 w-3"/>Planifier une action</button>}</td><td className="max-w-52 px-3 py-4 text-xs text-muted-foreground">{r.blockers.join(" · ") || "—"}</td><td className="whitespace-nowrap px-3 py-4">{r.roomHref ? <Link href={r.roomHref} className="flex items-center gap-1 text-xs font-semibold text-primary">Deal Room <ArrowUpRight className="h-3.5 w-3.5"/></Link> : r.href ? <a href={r.href} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs font-semibold text-primary">HubSpot <ArrowUpRight className="h-3.5 w-3.5"/></a> : null}</td></tr>})}
-      {!visible.length && <tr><td colSpan={8} className="p-8 text-center text-muted-foreground">Aucune opportunité pour ces filtres.</td></tr>}
-    </tbody></table></div>
-    <p className="mt-4 text-xs leading-5 text-muted-foreground">Sources : deals HubSpot ouverts et Deal Rooms autonomes non signées. CA annuel = potentiel annuel CRM si renseigné, sinon simulation SD04 personnalisée. Les exemples par défaut et données manquantes ne sont pas comptés. Probabilités HubSpot ou hypothèses SD01–SD05 (15 / 30 / 50 / 75 / 90 %). Les actions autonomes sont des suggestions à confirmer ; les dates de closing ne sont pas des échéances de tâche. Actualisé : {date(updated)}.</p>
+    {error&&<p role="alert" className="mt-4 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{error}{updated?" · Dernières données affichées.":""}</p>}
+    {limited&&<p className="mt-4 text-xs text-amber-600">Lecture partielle : les totaux peuvent être incomplets.</p>}
+    {notice&&<p role="status" className="mt-3 text-sm text-emerald-600 dark:text-emerald-400">{notice}</p>}
+    {loading&&!updated?<p className="py-16 text-center text-sm text-muted-foreground">Chargement des opportunités…</p>:!updated?null:<>
+      {tab!=="review"&&<div className="my-4 flex flex-wrap gap-2">
+        <div className="relative min-w-48 flex-1"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground"/><Input className="h-9 pl-9" placeholder="Rechercher une entreprise…" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}}/></div>
+        <select aria-label="Commercial" className={selectClass} value={owner} onChange={e=>{setOwner(e.target.value);setPage(1);}}><option value="">Tous les responsables</option><option value="__none">Non assigné</option>{owners.map(v=><option key={v}>{v}</option>)}</select>
+        <select aria-label="Pipeline" className={selectClass} value={pipeline} onChange={e=>{setPipeline(e.target.value);setPage(1);}}><option value="">Tous les pipelines</option>{pipelines.map(v=><option key={v}>{v}</option>)}</select>
+      </div>}
+      {tab==="overview"&&<>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <Metric label="CA annualisé potentiel" value={euro(metric(deals,"annual"))} detail={priced+"/"+deals.length+" opportunités chiffrées · régime établi"}/>
+          <Metric label="CA annualisé pondéré" value={euro(totalKnown(deals.map(r=>weighted(r.annual,r.probability))))} detail="Potentiel × probabilité de signature"/>
+          <Metric label="Contribution annualisée" value={euro(metric(deals,"contribution"))} detail={deals.filter(r=>r.contribution!==null).length+" simulations SD04 · hors coûts non modélisés"}/>
+          <Metric label="Actions à sécuriser" value={String(deals.filter(r=>urgent(r,now)).length)} detail="Sans action, sans échéance ou en retard"/>
+        </div>
+        <div className="mt-4 grid gap-3 lg:grid-cols-[1.65fr_1fr]">
+          <Card className="min-w-0 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="text-sm font-semibold">Forecast commercial</h2><p className="text-xs text-muted-foreground">CA mensuel pondéré après activation</p></div><div className="flex gap-2">
+              <select aria-label="Horizon" className={selectClass} value={horizon} onChange={e=>setHorizon(Number(e.target.value))}>{[3,6,12].map(n=><option key={n} value={n}>{n} mois</option>)}</select>
+              <select aria-label="Scénario" className={selectClass} value={scenario} onChange={e=>setScenario(e.target.value as Scenario)}><option value="central">Central</option><option value="prudent">Prudent</option><option value="optimiste">Optimiste</option></select>
+            </div></div>
+            <p className="mt-3 text-2xl font-semibold tabular-nums">{euro(totalKnown(forecastValues))}</p>
+            {forecastKnown?<div className="mt-4 flex h-36 items-end gap-2 overflow-x-auto">{months.map((m,i)=><div key={m} className="flex h-full min-w-9 flex-1 flex-col items-center justify-end gap-1"><span className="text-[10px] tabular-nums">{forecastValues[i]===null?"—":Math.round((forecastValues[i]??0)/1000*10)/10+"k"}</span><div title={euro(forecastValues[i])} className="w-full max-w-12 rounded-t bg-primary/80" style={{height:Math.max(1,(forecastValues[i]??0)/max*95)+"px"}}/><span className="text-[10px] text-muted-foreground">{new Date(m).toLocaleDateString("fr-FR",{month:"short",timeZone:"UTC"})}</span></div>)}</div>:<div className="mt-5 flex h-32 items-center justify-center rounded-lg border border-dashed border-border px-6 text-center text-xs text-muted-foreground">Renseignez le potentiel et les dates de closing / activation pour construire le forecast.</div>}
+            <p className="mt-3 text-[11px] text-muted-foreground">{forecastKnown}/{forecastRows.length} deals inclus dans le forecast. Les estimations sans calendrier sont exclues. Scénario prudent : −15 points et +1 mois pour les deals ouverts ; optimiste : +15 points.</p>
+          </Card>
+          <Card className="p-4"><h2 className="text-sm font-semibold">Potentiel par étape</h2><div className="mt-3 max-h-56 space-y-3 overflow-y-auto">{stageGroups.map(s=><div key={s.stage}><div className="mb-1 flex justify-between gap-2 text-xs"><span>{s.stage} <span className="text-muted-foreground">· {s.count}</span></span><strong className="tabular-nums">{euro(s.value)}</strong></div><div className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{width:Math.max(0,(s.value??0)/stageMax*100)+"%"}}/></div></div>)}{!stageGroups.length&&<p className="text-xs text-muted-foreground">Aucun deal qualifié.</p>}</div><p className="mt-3 text-[11px] text-muted-foreground">{excluded.length} deals hors qualification ou rattachés, non comptés.</p></Card>
+        </div>
+      </>}
+      {tab==="review"&&<div className="mt-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-semibold">Revue de l’équipe</h2><p className="text-xs text-muted-foreground">Périmètre global · {last?"Dernière revue : "+date(last.created_at):"Première revue à enregistrer"}</p></div><Button disabled={loading||limited||!!error||saving} onClick={()=>{setSaveError("");setSnapshotOpen(true);}}><CalendarCheck/>Clôturer la revue</Button></div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Nouvelles opportunités" value={delta?String(delta.newCount):"—"} detail="Depuis la dernière revue"/><Metric label="Deals signés / gagnés" value={delta?String(delta.signed):"—"} detail="Sortis vers l’activation"/><Metric label="Deals avancés" value={delta?String(delta.progressed):"—"} detail="Progression d’étape"/><Metric label="Closings reportés" value={delta?String(delta.postponed):"—"} detail="Échéances repoussées"/></div>
+        <div className="grid gap-3 lg:grid-cols-2"><Card className="p-4"><h2 className="mb-3 text-sm font-semibold">Évolution du potentiel</h2>{delta?([["Pipeline précédent",delta.prior],["Nouveaux deals",delta.added],["Révisions",delta.revised],["Sorties",delta.removed],["Pipeline actuel",delta.current]] as const).map(([label,v])=><div key={label} className="flex justify-between border-b border-border/60 py-2 text-sm last:border-0"><span className="text-muted-foreground">{label}</span><strong className="tabular-nums">{euro(v)}</strong></div>):<p className="text-sm text-muted-foreground">Enregistrez la première revue pour créer la référence.</p>}</Card><Card className="p-4"><h2 className="mb-3 text-sm font-semibold">Historique des revues</h2>{snapshots.length?snapshots.map(s=><button key={s.id} onClick={()=>setHistoryId(s.id)} className="flex w-full items-center justify-between gap-2 border-b border-border/60 py-2 text-left text-sm hover:text-primary last:border-0"><span>{date(s.created_at)} <span className="block text-xs text-muted-foreground">{s.rows.filter(included).length} opportunités · {s.created_by}</span></span><strong>{euro(metric(s.rows.filter(included),"annual"))}</strong></button>):<p className="text-sm text-muted-foreground">Aucune revue enregistrée.</p>}</Card></div>
+      </div>}
+      {tab==="activation"&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Deals signés / gagnés" value={String(signed.length)} detail="CRM et Deal Rooms"/><Metric label="Première caution à confirmer" value={String(pending.length)} detail="Date réelle non renseignée"/><Metric label="Activations confirmées" value={String(active.length)} detail="Date réelle renseignée par l’équipe"/><Metric label="Délai moyen" value={delays.length?Math.round(delays.reduce((a,b)=>a+b,0)/delays.length)+" j":"—"} detail="Signature → première caution"/></div>}
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-base font-semibold">{tab==="activation"?"Suivi des activations":tab==="review"?"Engagements à revoir":"Opportunités"} <span className="text-xs font-normal text-muted-foreground">({tab==="review"?rows.filter(included).length:visible.length})</span></h2></div>
+      {tab!=="review"&&<div className="flex gap-2">{tab==="overview"&&<select aria-label="Filtre" className={selectClass} value={filter} onChange={e=>{setFilter(e.target.value);setPage(1);}}><option value="all">Qualifiées</option><option value="urgent">Actions à sécuriser</option><option value="week">Cette semaine</option><option value="unpriced">À chiffrer</option><option value="undated">Dates à définir</option><option value="unassigned">Non assignées</option><option value="excluded">Hors périmètre / liées ({excluded.length})</option></select>}<select aria-label="Tri" className={selectClass} value={sort} onChange={e=>{setSort(e.target.value);setPage(1);}}><option value="priority">Priorité</option><option value="revenue">CA annuel</option><option value="close">Closing</option></select></div>}</div>
+      <Card className="mt-3 overflow-hidden"><div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-sm"><thead className="border-b border-border bg-muted/30 text-xs text-muted-foreground"><tr>{["Entreprise / responsable","Étape", "CA mensuel","CA annuel / pondéré",tab==="activation"?"Activation":"Closing / activation","Next step / échéance","Blocages",""].map((h,i)=><th key={i} className="px-3 py-3 font-medium">{h}</th>)}</tr></thead><tbody>
+      {(tab==="review"?rows.filter(included).sort((a,b)=>Number(urgent(b,now))-Number(urgent(a,now))).slice((page-1)*25,page*25):visible.slice((currentPage-1)*25,currentPage*25)).map(r=><tr key={r.id} className="border-b border-border/60 align-top last:border-0 hover:bg-muted/20">
+        <td className="max-w-56 px-3 py-3"><button onClick={()=>openEdit(r)} className="text-left font-semibold hover:text-primary">{r.company}</button><p className="mt-0.5 text-xs text-muted-foreground">{r.owner||"Non assigné"} · {r.pipeline}</p>{r.meta?.parentId&&<p className="text-[11px] text-muted-foreground">Volume rattaché</p>}</td>
+        <td className="px-3 py-3"><span className="rounded-md bg-muted px-1.5 py-1 text-xs">{r.stage}</span><p className="mt-1 text-xs text-muted-foreground">{r.probability===null?"—":Math.round(r.probability*100)+" %"}</p></td>
+        <td className="whitespace-nowrap px-3 py-3 font-medium tabular-nums">{euro(r.annual===null?null:r.annual/12)}</td>
+        <td className="whitespace-nowrap px-3 py-3"><p className="font-semibold tabular-nums">{r.annual===null?"À chiffrer":euro(r.annual)}</p><p className="text-xs text-muted-foreground">{euro(weighted(r.annual,r.probability))} pondéré</p><p className="text-[10px] text-muted-foreground">{r.source}</p></td>
+        <td className="whitespace-nowrap px-3 py-3 text-xs"><p>{tab==="activation"?date(r.meta?.firstActivation):date(r.closeDate)}</p><p className="mt-1 text-muted-foreground">Prévu : {date(r.meta?.launchDate)}</p>{tab==="activation"&&<p className="mt-1 text-muted-foreground">{r.meta?.firstActivation?"Confirmée":"À confirmer"}</p>}</td>
+        <td className="min-w-44 max-w-64 px-3 py-3"><p className="text-xs font-medium">{r.nextStep||"À définir"}</p><div className="mt-1 flex flex-wrap items-center gap-1"><RowStatus row={r} now={now}/><span className="text-[10px] text-muted-foreground">{date(r.dueAt)}</span></div>{r.meta?.actionResult&&<p className="mt-1 text-[11px] text-muted-foreground">{r.meta.actionResult}</p>}</td>
+        <td className="max-w-44 px-3 py-3 text-xs text-muted-foreground">{r.blockers.join(" · ")||"—"}</td>
+        <td className="whitespace-nowrap px-3 py-3"><Button size="sm" variant="ghost" onClick={()=>openEdit(r)} aria-label={"Modifier "+r.company}><PencilLine/></Button>{r.roomHref&&<Link className="inline-flex items-center gap-1 text-xs font-medium text-primary" href={r.roomHref}>Deal <ArrowUpRight className="size-3"/></Link>}</td>
+      </tr>)}
+      {!(tab==="review"?rows.filter(included).length:visible.length)&&<tr><td colSpan={8} className="p-10 text-center text-sm text-muted-foreground">Aucune opportunité pour ces filtres.</td></tr>}
+      </tbody></table></div><div className="flex items-center justify-between border-t border-border/60 px-3 py-2 text-xs text-muted-foreground"><span>Page {tab==="review"?page:currentPage} / {tab==="review"?Math.max(1,Math.ceil(rows.filter(included).length/25)):pageCount}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={(tab==="review"?page:currentPage)<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}>Précédent</Button><Button variant="outline" size="sm" disabled={(tab==="review"?page:currentPage)>=(tab==="review"?Math.max(1,Math.ceil(rows.filter(included).length/25)):pageCount)} onClick={()=>setPage(p=>p+1)}>Suivant</Button></div></div></Card>
+      <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">Sources : HubSpot et Deal Rooms Supabase. Les montants sont des estimations HT, pas du CA comptabilisé. Les dates de première caution sont déclaratives tant que le rapprochement avec les cautions réelles n’est pas disponible. Dernière lecture : {date(updated)}.</p>
     </>}
-    {edit && <div className="fixed inset-0 z-[60] grid place-items-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Planifier une action"><form className="w-full max-w-md space-y-4 rounded-xl border border-border bg-card p-5 shadow-xl" onSubmit={e=>{e.preventDefault();void save();}}><h2 className="text-lg font-bold">Next step · {edit.company}</h2><label className="block text-sm">Action<Input className="mt-1" value={step} onChange={e=>setStep(e.target.value)} required placeholder="Ex. Valider la proposition avec la direction"/></label><label className="block text-sm">Échéance<Input className="mt-1" type="datetime-local" value={due} onChange={e=>setDue(e.target.value)} required/></label><p className="text-xs text-muted-foreground">Met à jour la prochaine étape et crée une nouvelle tâche HubSpot pour le propriétaire du deal.</p>{saveError && <p role="alert" className="text-sm text-rose-600">{saveError}</p>}<div className="flex justify-end gap-2"><Button type="button" variant="outline" disabled={saving} onClick={()=>setEdit(null)}>Annuler</Button><Button type="submit" disabled={saving || !step.trim() || !due}>{saving?"Enregistrement…":"Enregistrer"}</Button></div></form></div>}
+    <Dialog open={!!edit} onOpenChange={v=>{if(!v&&!saving)setEdit(null);}}><DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
+      <DialogHeader><DialogTitle>{edit?.company}</DialogTitle><DialogDescription>Modifier le pilotage commercial sans écraser les données du CRM.</DialogDescription></DialogHeader>
+      {edit&&<form className="space-y-4" onSubmit={e=>{e.preventDefault();void send({kind:"meta",id:edit.id,meta:draft});}}>
+        <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/40 p-3 text-xs"><div>Potentiel actuel <strong className="block text-base">{euro(edit.annual)}</strong></div><div>Source <strong className="block">{edit.source||"Non chiffré"}</strong>{edit.roomHref&&<Link className="text-primary" href={edit.roomHref}>Ouvrir le deal</Link>}</div></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelClass}>Qualification<select className={selectClass} value={draft.qualification} onChange={e=>change("qualification",e.target.value as ReviewMeta["qualification"])}><option value="auto">Automatique selon l’étape</option><option value="include">Inclure comme qualifié</option><option value="exclude">Exclure de la revue</option></select></label>
+          <label className={labelClass}>Responsable (Cockpit)<Input value={draft.ownerOverride||""} placeholder={edit.owner||"Non assigné"} onChange={e=>change("ownerOverride",e.target.value||null)}/></label>
+          <label className={labelClass}>CA annuel HT estimé (€)<Input type="number" min="0" max="1000000000" step="0.01" value={draft.annualOverride??""} placeholder={edit.annual===null?"À chiffrer":String(edit.annual)} onChange={e=>change("annualOverride",e.target.value===""?null:Number(e.target.value))}/></label>
+          <label className={labelClass}>Montée en charge (mois)<Input type="number" required min="1" max="12" value={draft.rampMonths} onChange={e=>change("rampMonths",Number(e.target.value))}/></label>
+          <label className={labelClass}>Closing prévu (Cockpit)<Input type="date" value={inputDay(draft.closeOverride)} onChange={e=>change("closeOverride",e.target.value||null)}/></label>
+          <label className={labelClass}>Activation prévue<Input type="date" value={inputDay(draft.launchDate)} onChange={e=>change("launchDate",e.target.value||null)}/></label>
+          {edit.lifecycle==="signed"&&<label className={labelClass}>Première caution confirmée<Input type="date" max={new Date().toISOString().slice(0,10)} value={inputDay(draft.firstActivation)} onChange={e=>change("firstActivation",e.target.value||null)}/></label>}
+          <label className={labelClass}>Volume inclus dans un autre deal<select className={selectClass} value={draft.parentId||""} onChange={e=>change("parentId",e.target.value||null)}><option value="">Aucun rattachement</option>{rows.filter(r=>r.id!==edit.id&&r.lifecycle!=="lost"&&!r.meta?.parentId&&(qualified(r)||r.lifecycle==="signed")).sort((a,b)=>a.company.localeCompare(b.company)).map(r=><option key={r.id} value={r.id}>{r.company} · {r.title}</option>)}</select></label>
+        </div>
+        <div className="border-t border-border pt-3"><h3 className="mb-3 text-sm font-semibold">Engagement commercial</h3><div className="grid gap-3 sm:grid-cols-2">
+          <label className={labelClass+" sm:col-span-2"}>Next step<Input value={draft.action||""} placeholder={edit.suggestion||"Prochaine action concrète"} maxLength={500} onChange={e=>setDraft(p=>({...p,action:e.target.value||null,actionDone:false}))}/></label>
+          <label className={labelClass}>Responsable de l’action<Input value={draft.actionOwner||""} onChange={e=>change("actionOwner",e.target.value||null)}/></label>
+          <label className={labelClass}>Échéance<Input type="date" value={inputDay(draft.actionDue)} onChange={e=>change("actionDue",e.target.value||null)}/></label>
+          <label className={labelClass+" sm:col-span-2"}>Résultat attendu<Input value={draft.actionResult||""} onChange={e=>change("actionResult",e.target.value||null)}/></label>
+          <label className={labelClass+" sm:col-span-2"}>Blocage<Input value={draft.blocker||""} onChange={e=>change("blocker",e.target.value||null)}/></label>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.actionDone} onChange={e=>change("actionDone",e.target.checked)}/> Engagement terminé</label>
+        </div></div>
+        <p className="text-xs text-muted-foreground">Les engagements sont partagés dans le Cockpit ; les tâches HubSpot existantes restent visibles et ne sont pas dupliquées. Pour modifier les hypothèses détaillées, utilisez le SD04 du deal.</p>
+        {saveError&&<p role="alert" className="text-sm text-destructive">{saveError}</p>}
+        <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={()=>setEdit(null)}>Annuler</Button><Button disabled={saving||limited||!!error} type="submit">{saving?"Enregistrement…":"Enregistrer"}</Button></DialogFooter>
+      </form>}
+    </DialogContent></Dialog>
+    <Dialog open={snapshotOpen} onOpenChange={v=>{if(!saving)setSnapshotOpen(v);}}><DialogContent><DialogHeader><DialogTitle>Clôturer la revue</DialogTitle><DialogDescription>Enregistrer une photographie de l’ensemble des opportunités qualifiées et des deals signés. Les valeurs seront figées pour les prochaines comparaisons.</DialogDescription></DialogHeader>{saveError&&<p className="text-sm text-destructive">{saveError}</p>}<DialogFooter><Button variant="outline" disabled={saving} onClick={()=>setSnapshotOpen(false)}>Annuler</Button><Button disabled={saving} onClick={()=>void send({kind:"snapshot"})}>{saving?"Enregistrement…":"Clôturer"}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={!!detail} onOpenChange={v=>{if(!v)setHistoryId(null);}}><DialogContent className="max-h-[85dvh] max-w-2xl overflow-y-auto"><DialogHeader><DialogTitle>Revue du {date(detail?.created_at)}</DialogTitle><DialogDescription>Photographie des engagements et des estimations à la clôture.</DialogDescription></DialogHeader><div className="divide-y divide-border">{detail?.rows.filter(included).map(r=><div key={r.id} className="flex justify-between gap-4 py-3 text-sm"><div><p className="font-medium">{r.company}</p><p className="text-xs text-muted-foreground">{r.nextStep||"Sans action"} · {date(r.dueAt)}</p></div><span className="whitespace-nowrap font-medium">{euro(r.annual)}</span></div>)}</div></DialogContent></Dialog>
   </div>;
 }
