@@ -37,6 +37,12 @@ export const queryKeys = {
   pipeline: {
     all: ["pipeline"] as const,
   },
+  // Écran Transactions : les pipelines (sélecteur) et le kanban de chacun.
+  transactions: {
+    all: ["transactions"] as const,
+    pipelines: ["transactions", "pipelines"] as const,
+    board: (ref: string) => ["transactions", "board", ref] as const,
+  },
   agenda: {
     all: ["agenda"] as const,
   },
