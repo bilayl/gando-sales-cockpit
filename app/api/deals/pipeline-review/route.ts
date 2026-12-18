@@ -3,6 +3,7 @@ import { apiError } from "@/lib/hubspot";
 import { getPipelineReviewDeals, processDealRoomAction } from "@/lib/hubspot/deals";
 import { requireSDInternalAccess } from "@/lib/sd-room-access";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { readGandoKpiSourceRecords } from "@/lib/gando-kpi-source";
 import { createEmptySD04 } from "@/lib/sd-stage-content";
 import { computeQuickDealEconomics, type GandoEconomics } from "@/lib/quick-deal-economics";
 import { emptyMeta, classifyStage, included, type PipelineReviewRow, type ReviewMeta } from "@/lib/pipeline-review";
@@ -29,18 +30,26 @@ async function pages(table:string,columns:string,filter:(q:any)=>any=(q)=>q){
     const {data,error}=await filter(admin.from(table).select(columns)).range(offset,offset+499);
     if(error)throw new Error("Lecture "+table+" impossible : "+error.message);
     rows.push(...(data||[]));
-    if((data||[]).length<500)return {rows,limited:false};
+    if((data||[]).length<500)return {rows,accounts,limited:false};
   }
   return {rows,limited:true};
 }
 async function loadRows(){
-  const [crm,roomsRes,docsRes,metaRes]=await Promise.all([
+  const [crm,roomsRes,docsRes,metaRes,accountRecords,depositRecords]=await Promise.all([
     getPipelineReviewDeals(),
     pages("deal_rooms","id,hubspot_deal_id,company_hubspot_id,title,company_name,room_mode,status,current_stage,contract_signed_at,created_by_email,crm_link,updated_at",q=>q.neq("status","archived").order("updated_at",{ascending:false}).order("id")),
     pages("sd_documents","room_id,code,status,version,content,published_version,published_content",q=>q.in("code",["SD04","SD05"]).order("id")),
     pages("pipeline_review_meta","deal_id,data",q=>q.order("deal_id")),
+    readGandoKpiSourceRecords("accounts"),readGandoKpiSourceRecords("deposits"),
   ]);
   const rooms=roomsRes.rows, docs=docsRes.rows;
+  const activationDates=new Map<string,number[]>();
+  for(const deposit of depositRecords){const p=deposit.payload, id=typeof p.account_id==="string"?p.account_id:"", t=typeof p.start_at==="string"?Date.parse(p.start_at):NaN;
+    if(!id||p.is_archived===true||p.is_archived==="true"||!Number.isFinite(t)||t>Date.now())continue;
+    const dates=activationDates.get(id)??[];dates.push(t);activationDates.set(id,dates);
+  }
+  const accounts=accountRecords.map(r=>({id:r.source_id,name:String(r.payload.display_name||r.payload.company_name||"Compte "+r.source_id.slice(-6)),company:String(r.payload.company_name||""),count:activationDates.get(r.source_id)?.length??0})).sort((a,b)=>a.name.localeCompare(b.name));
+  
   const metas=new Map<string,ReviewMeta>(metaRes.rows.map(x=>[x.deal_id,{...emptyMeta,...x.data}]));
   const roomByCrm=new Map<string,any>();
   for(const room of rooms)if(!roomByCrm.has(room.hubspot_deal_id))roomByCrm.set(room.hubspot_deal_id,room);
@@ -72,6 +81,14 @@ async function loadRows(){
   for(const row of rows){
     const meta=metas.get(row.id)??{...emptyMeta};
     row.meta=meta;
+    if(meta.accountId){
+      const dates=activationDates.get(meta.accountId)??[];
+      // For existing renters, count activations from the recorded deal signature/close reference.
+      const start=row.signedAt?Date.parse(row.signedAt.slice(0,10)):0;
+      const relevant=dates.filter(t=>!Number.isFinite(start)||t>=start);
+      row.actualActivation=relevant.length?new Date(Math.min(...relevant)).toISOString():null;
+      row.activationSource=row.actualActivation?"Gando":null;row.activationCount=relevant.length;
+    }else if(meta.firstActivation){row.actualActivation=meta.firstActivation;row.activationSource="Déclarée";}
     if(meta.closeOverride&&row.lifecycle!=="signed")row.closeDate=meta.closeOverride;
     if(meta.ownerOverride)row.owner=meta.ownerOverride;
     if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
@@ -98,7 +115,7 @@ function parseMeta(raw:any):ReviewMeta{
   if(!Number.isInteger(raw.rampMonths)||raw.rampMonths<1||raw.rampMonths>12)fail("Montée en charge : 1 à 12 mois.");
   if(!["auto","include","exclude"].includes(raw.qualification))fail("Qualification invalide.");
   if(typeof raw.actionDone!=="boolean")fail("Statut d’action invalide.");
-  return {annualOverride:annual,closeOverride:dateValue(raw.closeOverride),launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),rampMonths:raw.rampMonths,
+  return {annualOverride:annual,closeOverride:dateValue(raw.closeOverride),launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),accountId:short(raw.accountId,200),rampMonths:raw.rampMonths,
     ownerOverride:short(raw.ownerOverride,150),action:short(raw.action),actionDue:dateValue(raw.actionDue),actionOwner:short(raw.actionOwner,150),
     actionResult:short(raw.actionResult,1000),actionDone:raw.actionDone,blocker:short(raw.blocker,1000),parentId:short(raw.parentId,200),qualification:raw.qualification};
 }
@@ -124,7 +141,10 @@ export async function POST(request:NextRequest){
     if(!row||row.lifecycle==="lost")fail("Opportunité introuvable ou perdue.",404);
     const meta=parseMeta(body.meta);
     if(meta.action&&!meta.actionDone&&(!meta.actionDue||!meta.actionOwner))fail("Une action ouverte nécessite un responsable et une échéance.");
-    if(meta.firstActivation&&(row.lifecycle!=="signed"||Date.parse(meta.firstActivation)>Date.now()||(row.signedAt&&Date.parse(meta.firstActivation)<Date.parse(row.signedAt.slice(0,10)))))fail("Première caution : date passée et postérieure à la signature.");
+    if(meta.accountId&&!current.accounts.some(a=>a.id===meta.accountId))fail("Compte Gando introuvable.");
+    if(meta.accountId&&row.lifecycle!=="signed")fail("Le rapprochement de compte est réservé aux deals signés / gagnés.");
+    if(meta.accountId&&current.rows.some(r=>r.id!==row.id&&r.meta?.accountId===meta.accountId&&!r.meta?.parentId)&&!meta.parentId)fail("Ce compte est déjà lié à un autre deal. Rattachez les volumes pour éviter le double comptage.");
+    if(meta.firstActivation&&!meta.accountId&&(row.lifecycle!=="signed"||Date.parse(meta.firstActivation)>Date.now()||(row.signedAt&&Date.parse(meta.firstActivation)<Date.parse(row.signedAt.slice(0,10)))))fail("Première caution : date passée et postérieure à la signature.");
     if(meta.launchDate&&row.lifecycle!=="signed"&&(meta.closeOverride||row.closeDate)&&meta.launchDate.slice(0,10)<(meta.closeOverride||row.closeDate)!.slice(0,10))fail("Activation prévue avant le closing.");
     if(meta.parentId){
       const parent=current.rows.find(r=>r.id===meta.parentId);
