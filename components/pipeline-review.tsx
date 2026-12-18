@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFooter } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/cockpit/page-header";
-import { emptyMeta, included, qualified, weighted, actionStatus, forecast, monthSeries, totalKnown, snapshotDelta, type PipelineReviewRow,type ReviewMeta,type ReviewSnapshot,type Scenario } from "@/lib/pipeline-review";
+import { emptyMeta, emptyEconomic, reviewEconomics, included, qualified, weighted, actionStatus, forecast, monthSeries, totalKnown, snapshotDelta, type PipelineReviewRow,type ReviewMeta,type ReviewSnapshot,type Scenario,type ReviewEconomicInput } from "@/lib/pipeline-review";
 const euro=(v:number|null|undefined)=>v==null?"—":new Intl.NumberFormat("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:0}).format(v);
 const date=(v:string|null|undefined)=>v&&Number.isFinite(Date.parse(v))?new Intl.DateTimeFormat("fr-FR",{day:"numeric",month:"short",year:"numeric",timeZone:"Europe/Paris"}).format(new Date(v)):"—";
 const statusLabels={missing:"Action manquante",undated:"Sans échéance",late:"En retard",week:"Cette semaine",planned:"Planifiée"};
@@ -18,6 +18,15 @@ const urgent=(r:PipelineReviewRow,now:number)=>["missing","undated","late"].incl
 const metric=(rows:PipelineReviewRow[],key:"annual"|"contribution")=>totalKnown(rows.map(r=>r[key]));
 type Tab="overview"|"review"|"activation";
 type AccountOption={id:string;name:string;company:string;count:number};
+const economicFields:ReadonlyArray<{key:keyof ReviewEconomicInput;label:string;step?:string}>= [
+  {key:"eligibleMonthly",label:"Locations éligibles / mois",step:"1"},{key:"adoptionPercent",label:"Adoption (%)"},
+  {key:"averageDeposit",label:"Caution moyenne (€)"},{key:"ratePercent",label:"Tarif Gando (%)"},
+  {key:"partnerPercent",label:"Marge partenaire (%)"},{key:"subscription",label:"Abonnement / mois (€)"},
+  {key:"collectionRevenue",label:"Frais d’encaissement / mois (€)"},{key:"insurancePercent",label:"Assurance (%)"},
+  {key:"paymentPercent",label:"PSP (%)"},{key:"paymentFixed",label:"PSP fixe / caution (€)"},
+  {key:"royalty",label:"Redevance / caution (€)"},{key:"lossPercent",label:"Pertes résiduelles (%)"},
+];
+
 function Metric({label,value,detail}:{label:string;value:string;detail:string}){
   return <Card className="p-4"><p className="text-xs font-medium text-muted-foreground">{label}</p><p className="mt-2 text-[26px] font-semibold tracking-tight tabular-nums">{value}</p><p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">{detail}</p></Card>;
 }
@@ -33,6 +42,7 @@ export function PipelineReview(){
   const [syncTask,setSyncTask]=useState(false);
   const [snapshotOpen,setSnapshotOpen]=useState(false),[historyId,setHistoryId]=useState<string|null>(null);
   const now=updated?Date.parse(updated):0;
+  const draftEconomics=draft.model?reviewEconomics(draft.model):null;
   const load=useCallback(async()=>{
     setLoading(true);setError("");
     try{const response=await fetch("/api/deals/pipeline-review",{cache:"no-store"}),data=await response.json();
@@ -88,7 +98,7 @@ export function PipelineReview(){
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Metric label="CA annualisé potentiel" value={euro(metric(deals,"annual"))} detail={priced+"/"+deals.length+" opportunités chiffrées · régime établi"}/>
           <Metric label="CA annualisé pondéré" value={euro(totalKnown(deals.map(r=>weighted(r.annual,r.probability))))} detail="Potentiel × probabilité de signature"/>
-          <Metric label="Contribution annualisée" value={euro(metric(deals,"contribution"))} detail={deals.filter(r=>r.contribution!==null).length+" simulations SD04 · hors coûts non modélisés"}/>
+          <Metric label="Contribution annualisée" value={euro(metric(deals,"contribution"))} detail={deals.filter(r=>r.contribution!==null).length+" simulations · hors coûts non modélisés"}/>
           <Metric label="Actions à sécuriser" value={String(deals.filter(r=>urgent(r,now)).length)} detail="Sans action, sans échéance ou en retard"/>
         </div>
         <div className="mt-4 grid gap-3 lg:grid-cols-[1.65fr_1fr]">
@@ -134,13 +144,15 @@ export function PipelineReview(){
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass}>Qualification<select className={selectClass} value={draft.qualification} onChange={e=>change("qualification",e.target.value as ReviewMeta["qualification"])}><option value="auto">Automatique selon l’étape</option><option value="include">Inclure comme qualifié</option><option value="exclude">Exclure de la revue</option></select></label>
           <label className={labelClass}>Responsable (Cockpit)<Input value={draft.ownerOverride||""} placeholder={edit.owner||"Non assigné"} onChange={e=>change("ownerOverride",e.target.value||null)}/></label>
-          <label className={labelClass}>CA annuel HT estimé (€)<Input type="number" min="0" max="1000000000" step="0.01" value={draft.annualOverride??""} placeholder={edit.annual===null?"À chiffrer":String(edit.annual)} onChange={e=>change("annualOverride",e.target.value===""?null:Number(e.target.value))}/></label>
+          <label className={labelClass}>CA annuel HT estimé (€)<Input disabled={!!draft.model} type="number" min="0" max="1000000000" step="0.01" value={draft.annualOverride??""} placeholder={draft.model?"Calculé par le modèle":edit.annual===null?"À chiffrer":String(edit.annual)} onChange={e=>change("annualOverride",e.target.value===""?null:Number(e.target.value))}/></label>
           <label className={labelClass}>Montée en charge (mois)<Input type="number" required min="1" max="12" value={draft.rampMonths} onChange={e=>change("rampMonths",Number(e.target.value))}/></label>
           <label className={labelClass}>Closing prévu (Cockpit)<Input type="date" value={inputDay(draft.closeOverride)} onChange={e=>change("closeOverride",e.target.value||null)}/></label>
           <label className={labelClass}>Activation prévue<Input type="date" value={inputDay(draft.launchDate)} onChange={e=>change("launchDate",e.target.value||null)}/></label>
           {edit.lifecycle==="signed"&&<><label className={labelClass+" sm:col-span-2"}>Compte Gando (rapprochement exact)<select className={selectClass} value={draft.accountId||""} onChange={e=>setDraft(p=>({...p,accountId:e.target.value||null,firstActivation:e.target.value?null:p.firstActivation}))}><option value="">Aucun compte associé</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}{a.company&&a.company!==a.name?" · "+a.company:""} · {a.count} caution(s) · {a.id.slice(-6)}</option>)}</select></label>{!draft.accountId&&<label className={labelClass}>Première caution (déclarative)<Input type="date" max={new Date().toISOString().slice(0,10)} value={inputDay(draft.firstActivation)} onChange={e=>change("firstActivation",e.target.value||null)}/></label>}</>}
           <label className={labelClass}>Volume inclus dans un autre deal<select className={selectClass} value={draft.parentId||""} onChange={e=>change("parentId",e.target.value||null)}><option value="">Aucun rattachement</option>{rows.filter(r=>r.id!==edit.id&&r.lifecycle!=="lost"&&!r.meta?.parentId&&(qualified(r)||r.lifecycle==="signed")).sort((a,b)=>a.company.localeCompare(b.company)).map(r=><option key={r.id} value={r.id}>{r.company} · {r.title}</option>)}</select></label>
         </div>
+        <div className="border-t border-border pt-3"><div className="flex items-center justify-between gap-3"><h3 className="text-sm font-semibold">Modèle économique</h3><Button type="button" size="sm" variant="outline" onClick={()=>setDraft(p=>({...p,model:p.model?null:{...emptyEconomic,...edit.sourceModel},annualOverride:p.model?p.annualOverride:null}))}>{draft.model?"Revenir à la source":"Chiffrer le deal"}</Button></div>
+        {draft.model?<div className="mt-3 space-y-3"><div className="grid gap-3 sm:grid-cols-2">{economicFields.map(f=><label key={f.key} className={labelClass}>{f.label}<Input type="number" min="0" max={f.key.endsWith("Percent")?100:1000000000} step={f.step||"0.01"} placeholder="Non renseigné" value={draft.model?.[f.key]??""} onChange={e=>{const value=e.target.value===""?null:Number(e.target.value);setDraft(p=>({...p,model:p.model?{...p.model,[f.key]:value}:null}));}}/></label>)}</div><div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 p-3 text-xs"><div>Activations / mois<strong className="block text-base">{draftEconomics?Math.round(draftEconomics.volume):"—"}</strong></div><div>CA annuel HT<strong className="block text-base">{euro(draftEconomics?.annual)}</strong></div><div>Contribution annuelle<strong className="block text-base">{euro(draftEconomics?.contribution)}</strong></div></div><p className="text-xs text-muted-foreground">Saisissez 0 si le poste ne s’applique pas. La contribution reste inconnue tant que les coûts ne sont pas tous renseignés.</p></div>:<p className="mt-2 text-xs text-muted-foreground">Le modèle SD04 ou le potentiel CRM sont repris automatiquement. Vous pouvez saisir un modèle détaillé sans modifier le document commercial.</p>}</div>
         <div className="border-t border-border pt-3"><h3 className="mb-3 text-sm font-semibold">Engagement commercial</h3><div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass+" sm:col-span-2"}>Next step<Input value={draft.action||""} placeholder={edit.nextStep||edit.suggestion||"Prochaine action concrète"} maxLength={500} onChange={e=>setDraft(p=>({...p,action:e.target.value||null,actionDone:false}))}/></label>
           <label className={labelClass}>Responsable de l’action<Input value={draft.actionOwner||""} onChange={e=>change("actionOwner",e.target.value||null)}/></label>
