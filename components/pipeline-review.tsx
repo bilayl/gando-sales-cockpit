@@ -30,6 +30,7 @@ export function PipelineReview(){
   const [tab,setTab]=useState<Tab>("overview"),[query,setQuery]=useState(""),[owner,setOwner]=useState(""),[pipeline,setPipeline]=useState(""),[filter,setFilter]=useState("all"),[sort,setSort]=useState("priority");
   const [horizon,setHorizon]=useState(6),[scenario,setScenario]=useState<Scenario>("central"),[page,setPage]=useState(1);
   const [edit,setEdit]=useState<PipelineReviewRow|null>(null),[draft,setDraft]=useState<ReviewMeta>({...emptyMeta}),[saveError,setSaveError]=useState(""),[saving,setSaving]=useState(false);
+  const [syncTask,setSyncTask]=useState(false);
   const [snapshotOpen,setSnapshotOpen]=useState(false),[historyId,setHistoryId]=useState<string|null>(null);
   const now=updated?Date.parse(updated):0;
   const load=useCallback(async()=>{
@@ -59,7 +60,7 @@ export function PipelineReview(){
   const stageMax=Math.max(1,...stageGroups.map(s=>s.value??0));
   function openEdit(row:PipelineReviewRow){
     setEdit(row);setDraft({...emptyMeta,...row.meta,action:row.meta?.action??null,actionDue:row.meta?.actionDue??null,actionOwner:row.meta?.actionOwner??row.owner});
-    setSaveError("");setNotice("");
+    setSaveError("");setNotice("");setSyncTask(false);
   }
   function change<K extends keyof ReviewMeta>(key:K,value:ReviewMeta[K]){setDraft(prev=>({...prev,[key]:value}));}
   async function send(body:unknown){
@@ -128,7 +129,7 @@ export function PipelineReview(){
     </>}
     <Dialog open={!!edit} onOpenChange={v=>{if(!v&&!saving)setEdit(null);}}><DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
       <DialogHeader><DialogTitle>{edit?.company}</DialogTitle><DialogDescription>Modifier le pilotage commercial sans écraser les données du CRM.</DialogDescription></DialogHeader>
-      {edit&&<form className="space-y-4" onSubmit={e=>{e.preventDefault();void send({kind:"meta",id:edit.id,meta:draft});}}>
+      {edit&&<form className="space-y-4" onSubmit={e=>{e.preventDefault();void send({kind:"meta",id:edit.id,meta:draft,syncTask,expectedTaskId:edit.crmTaskId??null});}}>
         <div className="grid grid-cols-2 gap-3 rounded-lg bg-muted/40 p-3 text-xs"><div>Potentiel actuel <strong className="block text-base">{euro(edit.annual)}</strong></div><div>Source <strong className="block">{edit.source||"Non chiffré"}</strong>{edit.roomHref&&<Link className="text-primary" href={edit.roomHref}>Ouvrir le deal</Link>}</div></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={labelClass}>Qualification<select className={selectClass} value={draft.qualification} onChange={e=>change("qualification",e.target.value as ReviewMeta["qualification"])}><option value="auto">Automatique selon l’étape</option><option value="include">Inclure comme qualifié</option><option value="exclude">Exclure de la revue</option></select></label>
@@ -148,9 +149,9 @@ export function PipelineReview(){
           <label className={labelClass+" sm:col-span-2"}>Blocage<Input value={draft.blocker||""} onChange={e=>change("blocker",e.target.value||null)}/></label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={draft.actionDone} onChange={e=>change("actionDone",e.target.checked)}/> Engagement terminé</label>
         </div></div>
-        <p className="text-xs text-muted-foreground">Les engagements sont partagés dans le Cockpit ; les tâches HubSpot existantes restent visibles et ne sont pas dupliquées. Pour modifier les hypothèses détaillées, utilisez le SD04 du deal.</p>
+        {edit.crm&&<label className="flex items-start gap-2 rounded-lg border border-border p-3 text-xs"><input type="checkbox" className="mt-0.5" checked={syncTask} onChange={e=>setSyncTask(e.target.checked)}/><span><strong className="block">Synchroniser avec HubSpot</strong>{edit.crmTaskId?"Mettre à jour la tâche ouverte : "+(edit.crmTaskTitle||edit.crmTaskId):"Créer une tâche pour le propriétaire CRM."} La synchronisation est déclenchée uniquement si cette option est cochée.</span></label>}<p className="text-xs text-muted-foreground">Les engagements sont partagés dans le Cockpit. Pour modifier les hypothèses détaillées, utilisez le SD04 du deal.</p>
         {saveError&&<p role="alert" className="text-sm text-destructive">{saveError}</p>}
-        <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={()=>setEdit(null)}>Annuler</Button><Button disabled={saving||limited||!!error} type="submit">{saving?"Enregistrement…":"Enregistrer"}</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={()=>setEdit(null)}>Annuler</Button><Button disabled={saving||limited||!!error} type="submit">{saving?"Enregistrement…":syncTask?"Enregistrer et synchroniser":"Enregistrer"}</Button></DialogFooter>
       </form>}
     </DialogContent></Dialog>
     <Dialog open={snapshotOpen} onOpenChange={v=>{if(!saving)setSnapshotOpen(v);}}><DialogContent><DialogHeader><DialogTitle>Clôturer la revue</DialogTitle><DialogDescription>Enregistrer une photographie de l’ensemble des opportunités qualifiées et des deals signés. Les valeurs seront figées pour les prochaines comparaisons.</DialogDescription></DialogHeader>{saveError&&<p className="text-sm text-destructive">{saveError}</p>}<DialogFooter><Button variant="outline" disabled={saving} onClick={()=>setSnapshotOpen(false)}>Annuler</Button><Button disabled={saving} onClick={()=>void send({kind:"snapshot"})}>{saving?"Enregistrement…":"Clôturer"}</Button></DialogFooter></DialogContent></Dialog>
