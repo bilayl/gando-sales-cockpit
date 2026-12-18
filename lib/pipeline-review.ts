@@ -1,6 +1,7 @@
 export type ReviewMeta = {
   annualOverride: number | null;
   launchDate: string | null;
+  closeOverride: string | null;
   firstActivation: string | null;
   rampMonths: number;
   ownerOverride: string | null;
@@ -25,7 +26,7 @@ export type PipelineReviewRow = {
   meta?: ReviewMeta; suggestion?: string | null;
 };
 export const emptyMeta: ReviewMeta = {
-  annualOverride:null,launchDate:null,firstActivation:null,rampMonths:3,ownerOverride:null,
+  annualOverride:null,closeOverride:null,launchDate:null,firstActivation:null,rampMonths:3,ownerOverride:null,
   action:null,actionDue:null,actionOwner:null,actionResult:null,actionDone:false,
   blocker:null,parentId:null,qualification:"auto",
 };
