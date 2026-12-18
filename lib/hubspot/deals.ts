@@ -1704,8 +1704,10 @@ export async function getPipelineReviewDeals() {
     const id=String(deal.id),p=deal.properties||{},stage=describe(deal);
     const companyId=companies.get(id)?.[0]||p.associatedcompanyid||"";
     const company=companyRows.get(companyId);
-    const actions=(tasks.get(id)||[]).map(key=>taskRows.get(key)).filter(t=>t&&!["COMPLETED","DEFERRED"].includes((t.properties?.hs_task_status||"").toUpperCase()))
-      .map(t=>({subject:t?.properties?.hs_task_subject||"Tâche à traiter",dueAt:t?.properties?.hs_timestamp||null}));
+    const openTasks=(tasks.get(id)||[]).map(key=>taskRows.get(key)).filter(t=>t&&!["COMPLETED","DEFERRED"].includes((t.properties?.hs_task_status||"").toUpperCase()))
+      .sort((a,b)=>(parseDate(a?.properties?.hs_timestamp)?.getTime()??Infinity)-(parseDate(b?.properties?.hs_timestamp)?.getTime()??Infinity));
+    const task=openTasks[0];
+    const actions=openTasks.map(t=>({subject:t?.properties?.hs_task_subject||"Tâche à traiter",dueAt:t?.properties?.hs_timestamp||null}));
     for(const key of meetings.get(id)||[]){
       const m=meetingRows.get(key)?.properties,date=m?.hs_meeting_start_time||m?.hs_timestamp;
       if(date&&parseDate(date)&&parseDate(date)!.getTime()>Date.now()&&["","SCHEDULED","UNREVIEWED"].includes((m?.hs_meeting_outcome||"").toUpperCase()))actions.push({subject:m?.hs_meeting_title||"Rendez-vous",dueAt:date});
@@ -1714,7 +1716,8 @@ export async function getPipelineReviewDeals() {
     const first=actions[0],nextStep=p.hs_next_step?.trim()||null;
     const currency=p.deal_currency_code;
     return {id,title:fullName(p.dealname),company:company?.properties?.name||fullName(p.dealname),companyId:companyId||null,
-      owner:(p.hubspot_owner_id&&owners.get(p.hubspot_owner_id))||null,
+      owner:(p.hubspot_owner_id&&owners.get(p.hubspot_owner_id))||null,crmOwnerId:p.hubspot_owner_id||null,
+      crmTaskId:task?String(task.id):null,crmTaskTitle:task?.properties?.hs_task_subject||null,
       stage:stage.name,pipeline:stage.pipeline,probability:stage.lifecycle==="signed"?1:stage.probability,
       lifecycle:stage.lifecycle,signedAt:stage.lifecycle==="signed"?(p.hs_date_entered_closedwon||p.closedate||null):null,
       amount:!currency||currency==="EUR"?toNumber(p.amount):null,annual:!currency||currency==="EUR"?toNumber(p.potential_arr):null,
