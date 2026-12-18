@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
-import { apiError } from "@/lib/hubspot";
-import { getPipelineReviewDeals, processDealRoomAction } from "@/lib/hubspot/deals";
+import { apiError, hubspotJson } from "@/lib/hubspot";
+import { createTask } from "@/lib/hubspot/tasks";
+import { ASSOCIATION_TYPES, getPipelineReviewDeals, processDealRoomAction } from "@/lib/hubspot/deals";
 import { requireSDInternalAccess } from "@/lib/sd-room-access";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { readGandoKpiSourceRecords } from "@/lib/gando-kpi-source";
@@ -81,14 +82,14 @@ async function loadRows(){
   for(const row of rows){
     const meta=metas.get(row.id)??{...emptyMeta};
     row.meta=meta;
-    if(meta.accountId){
+    if(meta.accountId&&row.lifecycle==="signed"){
       const dates=activationDates.get(meta.accountId)??[];
       // For existing renters, count activations from the recorded deal signature/close reference.
       const start=row.signedAt?Date.parse(row.signedAt.slice(0,10)):0;
       const relevant=dates.filter(t=>!Number.isFinite(start)||t>=start);
       row.actualActivation=relevant.length?new Date(Math.min(...relevant)).toISOString():null;
       row.activationSource=row.actualActivation?"Gando":null;row.activationCount=relevant.length;
-    }else if(meta.firstActivation){row.actualActivation=meta.firstActivation;row.activationSource="Déclarée";}
+    }else if(meta.firstActivation&&row.lifecycle==="signed"&&!meta.accountId){row.actualActivation=meta.firstActivation;row.activationSource="Déclarée";}
     if(meta.closeOverride&&row.lifecycle!=="signed")row.closeDate=meta.closeOverride;
     if(meta.ownerOverride)row.owner=meta.ownerOverride;
     if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
@@ -149,6 +150,16 @@ export async function POST(request:NextRequest){
     if(meta.parentId){
       const parent=current.rows.find(r=>r.id===meta.parentId);
       if(!parent||parent.id===row.id||parent.lifecycle==="lost"||parent.meta?.parentId||current.rows.some(r=>r.meta?.parentId===row.id))fail("Rattachement invalide : pas de chaîne ou de cycle.");
+    }
+    if(body.syncTask===true){
+      if(!row.crm||!meta.action||(!meta.actionDone&&!meta.actionDue))fail("Synchronisation HubSpot : action et échéance requises.");
+      if((body.expectedTaskId??null)!==(row.crmTaskId??null))fail("La tâche HubSpot a changé. Actualisez la page avant de synchroniser.",409);
+      if(!row.crmTaskId&&(meta.actionDone||!row.crmOwnerId))fail("Impossible de créer une tâche terminée ou sans propriétaire HubSpot.");
+      const properties:Record<string,string>={hs_task_subject:meta.action,hs_task_status:meta.actionDone?"COMPLETED":"NOT_STARTED"};
+      if(meta.actionDue)properties.hs_timestamp=meta.actionDue;
+      if(row.crmTaskId){await hubspotJson("/crm/objects/2026-03/tasks/"+encodeURIComponent(row.crmTaskId),{method:"PATCH",body:JSON.stringify({properties})});}
+      else{await createTask({...properties,hubspot_owner_id:row.crmOwnerId!,hs_task_type:"TODO",hs_task_body:"Action planifiée depuis la Pipeline Review Gando.",hs_task_priority:"HIGH"},[{id:row.id,associationTypeId:ASSOCIATION_TYPES.taskToDeal}]);}
+      if(!meta.actionDone){await hubspotJson("/crm/objects/2026-03/deals/"+encodeURIComponent(row.id),{method:"PATCH",body:JSON.stringify({properties:{hs_next_step:meta.action}})});}
     }
     const {error}=await admin.from("pipeline_review_meta").upsert({deal_id:row.id,data:meta,updated_by:actor,updated_at:new Date().toISOString()},{onConflict:"deal_id"});
     if(error)throw new Error(error.message);
