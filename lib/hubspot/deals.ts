@@ -1,3 +1,5 @@
+import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { classifyStage } from "@/lib/pipeline-review";
 import "server-only";
 
 import { hubspotJson } from "@/lib/hubspot";
@@ -315,7 +317,7 @@ async function searchClosedMonth(properties: string[], won: boolean, start: stri
   }
 }
 
-async function batchAssociations(ids: string[], toType: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails") {
+async function batchAssociations(ids: string[], toType: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", strict = false) {
   const result = new Map<string, string[]>();
   await Promise.all(chunks(unique(ids)).map(async inputIds => {
     try {
@@ -330,14 +332,15 @@ async function batchAssociations(ids: string[], toType: "contacts" | "companies"
           .filter(Boolean);
         if (fromId) result.set(fromId, targetIds);
       }
-    } catch {
+    } catch (error) {
+      if(strict)throw error;
       // Famille d'association indisponible : on continue sans elle.
     }
   }));
   return result;
 }
 
-async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", ids: string[]) {
+async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", ids: string[], strict = false) {
   const result = new Map<string, HubSpotObject>();
   const properties = type === "contacts" ? CONTACT_PROPERTIES
     : type === "companies" ? COMPANY_PROPERTIES
@@ -354,7 +357,8 @@ async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" |
         body: JSON.stringify({ properties, inputs: inputIds.map(id => ({ id })) }),
       });
       for (const row of data.results || []) result.set(String(row.id), row as HubSpotObject);
-    } catch {
+    } catch (error) {
+      if(strict)throw error;
       // Enregistrements associés manquants : ne doit pas masquer le deal.
     }
   }));
@@ -1668,49 +1672,61 @@ export const dealRoomClosingPlanStepsLabels = CLOSING_PLAN_STEPS.map(step => ste
 // Pipeline review: batch the few associations needed for all open CRM deals.
 export async function getPipelineReviewDeals() {
   await readCustomDealProperties();
-  const [allDeals, owners, stageData, portalId] = await Promise.all([
-    searchAllDeals(readyDealProperties()), readOwners(), readDealStageAndPipelines(), readPortalId(),
+  const available=await readDealPropertyNames();
+  const extra=["gando_pipeline","gando_etape","deal_currency_code","hs_deal_stage_probability","hs_is_closed"].filter(p=>available.has(p));
+  const [allDeals,owners,pipelines,portalId]=await Promise.all([
+    searchAllDeals([...new Set([...readyDealProperties(),...extra])]),readOwners(),readDealPipelines(),readPortalId(),
   ]);
-  const open = allDeals.filter(deal => !isClosed(deal));
-  const ids = open.map(deal => String(deal.id));
-  const [companies, tasks, meetings] = await Promise.all([
-    batchAssociations(ids, "companies"), batchAssociations(ids, "tasks"), batchAssociations(ids, "meetings"),
-  ]);
-  const [companyRows, taskRows, meetingRows] = await Promise.all([
-    batchRead("companies", [...companies.values()].flat()),
-    batchRead("tasks", [...tasks.values()].flat()),
-    batchRead("meetings", [...meetings.values()].flat()),
-  ]);
-  const results = open.map(deal => {
-    const id = String(deal.id);
-    const p = deal.properties || {};
-    const stage = p.dealstage ? stageData.stages.get(p.dealstage) : undefined;
-    const companyId = companies.get(id)?.[0] || p.associatedcompanyid || "";
-    const company = companyRows.get(companyId);
-    const actions = (tasks.get(id) || []).map(key => taskRows.get(key)).filter(task => task && !["COMPLETED", "DEFERRED"].includes((task.properties?.hs_task_status || "").toUpperCase()))
-      .map(task => ({ subject: task?.properties?.hs_task_subject || "Tâche à traiter", dueAt: task?.properties?.hs_timestamp || null }));
-    for (const key of meetings.get(id) || []) {
-      const m = meetingRows.get(key)?.properties;
-      const date = m?.hs_meeting_start_time || m?.hs_timestamp;
-      if (date && parseDate(date) && parseDate(date)!.getTime() > Date.now() && ["", "SCHEDULED", "UNREVIEWED"].includes((m?.hs_meeting_outcome || "").toUpperCase())) {
-        actions.push({ subject: m?.hs_meeting_title || "Rendez-vous", dueAt: date });
-      }
+  const stages=new Map(pipelines.flatMap(p=>p.stages.map(s=>[s.id,{...s,pipeline:p.label}] as const)));
+  const gandoStages:Record<string,{label:string;probability:number}>={
+    rdv_pose:{label:"RDV posé",probability:.15},demo_api_teste:{label:"Démo / API testé",probability:.3},
+    contrat_signe:{label:"Contrat signé",probability:1},caution_creee:{label:"Caution créée",probability:1},perdu:{label:"Perdu",probability:0}
+  };
+  const labels=new Map<string,string>();
+  if(allDeals.some(d=>d.properties?.gando_pipeline)){
+    const {data,error}=await getSupabaseAdmin().from("crm_pipelines").select("id,name");
+    if(error)throw new Error(error.message);
+    for(const p of data??[])labels.set(p.id,p.name);
+  }
+  const describe=(deal:HubSpotObject)=>{
+    const p=deal.properties||{}, stage=p.dealstage?stages.get(p.dealstage):undefined;
+    const fine=p.gando_etape?gandoStages[p.gando_etape]:undefined;
+    const name=fine?.label??stage?.label??"Étape inconnue";
+    return {name,pipeline:labels.get(p.gando_pipeline||"")??stage?.pipeline??"Pipeline non renseigné",
+      probability:fine?.probability??stage?.probability??null,
+      lifecycle:classifyStage(name,trueFlag(p.hs_is_closed_won),isClosed(deal)||trueFlag(p.hs_is_closed))};
+  };
+  const open=allDeals.filter(d=>describe(d).lifecycle!=="lost");
+  const ids=open.map(d=>String(d.id));
+  const [companies,tasks,meetings]=await Promise.all([batchAssociations(ids,"companies",true),batchAssociations(ids,"tasks",true),batchAssociations(ids,"meetings",true)]);
+  const [companyRows,taskRows,meetingRows]=await Promise.all([batchRead("companies",[...companies.values()].flat(),true),batchRead("tasks",[...tasks.values()].flat(),true),batchRead("meetings",[...meetings.values()].flat(),true)]);
+  const results=open.map(deal=>{
+    const id=String(deal.id),p=deal.properties||{},stage=describe(deal);
+    const companyId=companies.get(id)?.[0]||p.associatedcompanyid||"";
+    const company=companyRows.get(companyId);
+    const openTasks=(tasks.get(id)||[]).map(key=>taskRows.get(key)).filter(t=>t&&!["COMPLETED","DEFERRED"].includes((t.properties?.hs_task_status||"").toUpperCase()))
+      .sort((a,b)=>(parseDate(a?.properties?.hs_timestamp)?.getTime()??Infinity)-(parseDate(b?.properties?.hs_timestamp)?.getTime()??Infinity));
+    const task=openTasks[0];
+    const actions=openTasks.map(t=>({subject:t?.properties?.hs_task_subject||"Tâche à traiter",dueAt:t?.properties?.hs_timestamp||null}));
+    for(const key of meetings.get(id)||[]){
+      const m=meetingRows.get(key)?.properties,date=m?.hs_meeting_start_time||m?.hs_timestamp;
+      if(date&&parseDate(date)&&parseDate(date)!.getTime()>Date.now()&&["","SCHEDULED","UNREVIEWED"].includes((m?.hs_meeting_outcome||"").toUpperCase()))actions.push({subject:m?.hs_meeting_title||"Rendez-vous",dueAt:date});
     }
-    actions.sort((a,b) => (parseDate(a.dueAt)?.getTime() ?? Infinity) - (parseDate(b.dueAt)?.getTime() ?? Infinity));
-    const first = actions[0];
-    const nextStep = p.hs_next_step?.trim() || null;
-    return {
-      id, title: fullName(p.dealname), company: company?.properties?.name || fullName(p.dealname),
-      owner: (p.hubspot_owner_id && owners.get(p.hubspot_owner_id)) || null,
-      stage: stage?.label || "Étape inconnue", pipeline: stage?.pipelineLabel || "Pipeline non renseigné",
-      probability: stage?.probability ?? null, amount: toNumber(p.amount), annual: toNumber(p.potential_arr),
-      volume: toNumber(p.potential_volume), closeDate: p.closedate || null,
-      nextStep: first?.subject || nextStep, dueAt: first?.dueAt || (nextStep ? p.notes_next_activity_date || null : null),
-      blockers: (p.dr_blockers || "").split(/[;,]/).map(s => s.trim()).filter(Boolean),
-      href: portalId ? `https://app.hubspot.com/contacts/${portalId}/record/0-3/${id}` : null,
-    };
+    actions.sort((a,b)=>(parseDate(a.dueAt)?.getTime()??Infinity)-(parseDate(b.dueAt)?.getTime()??Infinity));
+    const first=actions[0],nextStep=p.hs_next_step?.trim()||null;
+    const currency=p.deal_currency_code;
+    return {id,title:fullName(p.dealname),company:company?.properties?.name||fullName(p.dealname),companyId:companyId||null,
+      owner:(p.hubspot_owner_id&&owners.get(p.hubspot_owner_id))||null,crmOwnerId:p.hubspot_owner_id||null,
+      crmTaskId:task?String(task.id):null,crmTaskTitle:task?.properties?.hs_task_subject||null,
+      stage:stage.name,pipeline:stage.pipeline,probability:stage.lifecycle==="signed"?1:stage.probability,
+      lifecycle:stage.lifecycle,signedAt:stage.lifecycle==="signed"?(p.hs_date_entered_closedwon||p.closedate||null):null,
+      amount:!currency||currency==="EUR"?toNumber(p.amount):null,annual:!currency||currency==="EUR"?toNumber(p.potential_arr):null,
+      volume:toNumber(p.potential_volume),closeDate:p.closedate||null,
+      nextStep:first?.subject||nextStep,dueAt:first?.dueAt||(nextStep?p.notes_next_activity_date||null:null),
+      blockers:(p.dr_blockers||"").split(/[;,]/).map(s=>s.trim()).filter(Boolean),
+      href:portalId?"https://app.hubspot.com/contacts/"+portalId+"/record/0-3/"+id:null};
   });
-  return { results, limited: allDeals.length >= 2000 };
+  return {results,limited:allDeals.length>=2000};
 }
 
 // ---------------------------------------------------------------------------
