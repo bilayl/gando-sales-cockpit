@@ -24,6 +24,7 @@ export type PipelineReviewRow = {
   href: string | null; roomHref: string | null; crm: boolean;
   lifecycle?: "open" | "signed" | "lost"; signedAt?: string | null;
   companyId?: string | null; crmStageKey?: string | null;
+  crmOwnerId?: string | null; crmTaskId?: string | null; crmTaskTitle?: string | null;
   meta?: ReviewMeta; suggestion?: string | null;
   actualActivation?: string | null; activationSource?: "Gando" | "Déclarée" | null; activationCount?: number | null;
 };
