@@ -7,7 +7,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { readGandoKpiSourceRecords } from "@/lib/gando-kpi-source";
 import { createEmptySD04 } from "@/lib/sd-stage-content";
 import { computeQuickDealEconomics, type GandoEconomics } from "@/lib/quick-deal-economics";
-import { emptyMeta, included, type PipelineReviewRow, type ReviewMeta } from "@/lib/pipeline-review";
+import { emptyMeta, emptyEconomic, reviewEconomics, included, type PipelineReviewRow, type ReviewMeta, type ReviewEconomicInput } from "@/lib/pipeline-review";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const probabilities:Record<string,number>={SD01:.15,SD02:.3,SD03:.5,SD04:.75,SD05:.9};
@@ -22,7 +22,13 @@ function estimate(content:unknown,version:number){
   if(!keys.every(k=>typeof values[k]==="number"&&Number.isFinite(values[k])&&Number(values[k])>=0)||keys.every(k=>values[k]===defaults[k]))return null;
   const economics=values as GandoEconomics;
   if(economics.averageDeposit<=0||economics.monthlyActivations<=0||economics.gandoRatePercent<=0)return null;
-  return {...computeQuickDealEconomics(economics),monthlyActivations:economics.monthlyActivations};
+  const result=computeQuickDealEconomics(economics);
+  const sourceModel:ReviewEconomicInput={
+    eligibleMonthly:economics.monthlyActivations,adoptionPercent:100,averageDeposit:economics.averageDeposit,ratePercent:economics.gandoRatePercent,
+    partnerPercent:economics.partnerMarginPercent,subscription:economics.monthlySubscription,collectionRevenue:result.collectionRevenue,
+    insurancePercent:economics.insuranceCostPercent,paymentPercent:economics.paymentCostPercent,paymentFixed:economics.paymentFixedCost,royalty:null,lossPercent:null
+  };
+  return {...result,monthlyActivations:economics.monthlyActivations,sourceModel};
 }
 function fail(message:string,status=400):never {throw Object.assign(new Error(message),{status});}
 async function pages(table:string,columns:string,filter:(q:any)=>any=(q)=>q){
@@ -62,7 +68,7 @@ async function loadRows(){
     const lifecycle=deal.lifecycle==="lost"?"lost":signed(room)?"signed":deal.lifecycle;
     return {...deal,lifecycle,probability:lifecycle==="signed"?1:deal.probability,signedAt:room?.contract_signed_at??deal.signedAt,
       crm:true,annual:deal.annual??economics?.annualGandoRevenue??null,
-      contribution:economics?.annualContribution??null,volume:economics?.monthlyActivations??deal.volume,
+      contribution:economics?.annualContribution??null,volume:economics?.monthlyActivations??deal.volume,sourceModel:economics?.sourceModel??null,
       source:deal.annual!==null?"Potentiel annuel CRM":economics?"Simulation SD04":null,
       roomHref:room?"/deal-room/"+encodeURIComponent(room.hubspot_deal_id)+"/sd":"/deal-room/"+encodeURIComponent(deal.id)};
   });
@@ -73,7 +79,7 @@ async function loadRows(){
       docs.some(d=>d.room_id===room.id&&d.code==="SD04"&&["published","validated"].includes(d.status))?"SD04":room.current_stage;
     rows.push({id:room.hubspot_deal_id,title:room.title,company:room.company_name,owner:room.created_by_email||null,stage,
       pipeline:"Deal Room autonome",probability:isSigned?1:probabilities[stage]??null,amount:null,annual:economics?.annualGandoRevenue??null,
-      contribution:economics?.annualContribution??null,source:economics?"Simulation SD04":null,volume:economics?.monthlyActivations??null,
+      contribution:economics?.annualContribution??null,sourceModel:economics?.sourceModel??null,source:economics?"Simulation SD04":null,volume:economics?.monthlyActivations??null,
       closeDate:room.contract_signed_at??null,signedAt:room.contract_signed_at??null,lifecycle:isSigned?"signed":"open",
       companyId:room.company_hubspot_id??null,nextStep:null,dueAt:null,blockers:[],suggestion:suggestions[stage]??null,href:null,
       roomHref:"/deal-room/"+encodeURIComponent(room.hubspot_deal_id)+"/sd",crm:false});
@@ -92,8 +98,10 @@ async function loadRows(){
     }else if(meta.firstActivation&&row.lifecycle==="signed"&&!meta.accountId){row.actualActivation=meta.firstActivation;row.activationSource="Déclarée";}
     if(meta.closeOverride&&row.lifecycle!=="signed")row.closeDate=meta.closeOverride;
     if(meta.ownerOverride)row.owner=meta.ownerOverride;
-    if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
+    if(meta.model){const value=reviewEconomics(meta.model);row.annual=value?.annual??null;row.contribution=value?.contribution??null;row.volume=value?.volume??null;row.source="Modèle Cockpit";}
+    else if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
     if(meta.action&&!meta.actionDone){row.nextStep=meta.action;row.dueAt=meta.actionDue;}
+    else if(meta.actionDone&&!row.crmTaskId&&row.nextStep===meta.action){row.nextStep=null;row.dueAt=null;}
     if(meta.blocker)row.blockers=[...row.blockers,meta.blocker];
     if(meta.parentId&&!byId.has(meta.parentId))row.blockers.push("Rattachement non résolu : vérifier le deal parent");
   }
@@ -109,6 +117,20 @@ export async function GET(){
 }
 const dateValue=(v:unknown)=>{if(v===null||v==="")return null;if(typeof v!=="string"||!Number.isFinite(Date.parse(v)))fail("Date invalide.");return new Date(v).toISOString();};
 const short=(v:unknown,max=500)=>{if(v===null||v==="")return null;if(typeof v!=="string"||v.length>max)fail("Texte invalide.");return v.trim()||null;};
+function parseEconomic(raw:unknown):ReviewEconomicInput|null{
+  if(raw==null)return null;
+  if(typeof raw!=="object"||Array.isArray(raw))fail("Modèle économique invalide.");
+  const source=raw as Record<string,unknown>, model={...emptyEconomic};
+  for(const key of Object.keys(model) as (keyof ReviewEconomicInput)[]){
+    const value=source[key];
+    if(value===null||value===undefined){model[key]=null;continue;}
+    const max=key.endsWith("Percent")?100:1e9;
+    if(typeof value!=="number"||!Number.isFinite(value)||value<0||value>max)fail("Hypothèse économique invalide : "+key);
+    model[key]=value;
+  }
+  if(!reviewEconomics(model))fail("Renseignez le volume, l’adoption, la caution, le tarif et les revenus complémentaires (0 si aucun).");
+  return model;
+}
 function parseMeta(raw:any):ReviewMeta{
   if(!raw||typeof raw!=="object")fail("Métadonnées invalides.");
   const annual=raw.annualOverride;
@@ -116,7 +138,9 @@ function parseMeta(raw:any):ReviewMeta{
   if(!Number.isInteger(raw.rampMonths)||raw.rampMonths<1||raw.rampMonths>12)fail("Montée en charge : 1 à 12 mois.");
   if(!["auto","include","exclude"].includes(raw.qualification))fail("Qualification invalide.");
   if(typeof raw.actionDone!=="boolean")fail("Statut d’action invalide.");
-  return {annualOverride:annual,closeOverride:dateValue(raw.closeOverride),launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),accountId:short(raw.accountId,200),rampMonths:raw.rampMonths,
+  const model=parseEconomic(raw.model);
+  if(model&&annual!==null)fail("Choisissez le modèle économique ou un CA annuel manuel, pas les deux.");
+  return {annualOverride:annual,model,closeOverride:dateValue(raw.closeOverride),launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),accountId:short(raw.accountId,200),rampMonths:raw.rampMonths,
     ownerOverride:short(raw.ownerOverride,150),action:short(raw.action),actionDue:dateValue(raw.actionDue),actionOwner:short(raw.actionOwner,150),
     actionResult:short(raw.actionResult,1000),actionDone:raw.actionDone,blocker:short(raw.blocker,1000),parentId:short(raw.parentId,200),qualification:raw.qualification};
 }
