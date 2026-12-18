@@ -317,7 +317,7 @@ async function searchClosedMonth(properties: string[], won: boolean, start: stri
   }
 }
 
-async function batchAssociations(ids: string[], toType: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails") {
+async function batchAssociations(ids: string[], toType: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", strict = false) {
   const result = new Map<string, string[]>();
   await Promise.all(chunks(unique(ids)).map(async inputIds => {
     try {
@@ -332,14 +332,15 @@ async function batchAssociations(ids: string[], toType: "contacts" | "companies"
           .filter(Boolean);
         if (fromId) result.set(fromId, targetIds);
       }
-    } catch {
+    } catch (error) {
+      if(strict)throw error;
       // Famille d'association indisponible : on continue sans elle.
     }
   }));
   return result;
 }
 
-async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", ids: string[]) {
+async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" | "notes" | "calls" | "emails", ids: string[], strict = false) {
   const result = new Map<string, HubSpotObject>();
   const properties = type === "contacts" ? CONTACT_PROPERTIES
     : type === "companies" ? COMPANY_PROPERTIES
@@ -356,7 +357,8 @@ async function batchRead(type: "contacts" | "companies" | "tasks" | "meetings" |
         body: JSON.stringify({ properties, inputs: inputIds.map(id => ({ id })) }),
       });
       for (const row of data.results || []) result.set(String(row.id), row as HubSpotObject);
-    } catch {
+    } catch (error) {
+      if(strict)throw error;
       // Enregistrements associés manquants : ne doit pas masquer le deal.
     }
   }));
@@ -1696,8 +1698,8 @@ export async function getPipelineReviewDeals() {
   };
   const open=allDeals.filter(d=>describe(d).lifecycle!=="lost");
   const ids=open.map(d=>String(d.id));
-  const [companies,tasks,meetings]=await Promise.all([batchAssociations(ids,"companies"),batchAssociations(ids,"tasks"),batchAssociations(ids,"meetings")]);
-  const [companyRows,taskRows,meetingRows]=await Promise.all([batchRead("companies",[...companies.values()].flat()),batchRead("tasks",[...tasks.values()].flat()),batchRead("meetings",[...meetings.values()].flat())]);
+  const [companies,tasks,meetings]=await Promise.all([batchAssociations(ids,"companies",true),batchAssociations(ids,"tasks",true),batchAssociations(ids,"meetings",true)]);
+  const [companyRows,taskRows,meetingRows]=await Promise.all([batchRead("companies",[...companies.values()].flat(),true),batchRead("tasks",[...tasks.values()].flat(),true),batchRead("meetings",[...meetings.values()].flat(),true)]);
   const results=open.map(deal=>{
     const id=String(deal.id),p=deal.properties||{},stage=describe(deal);
     const companyId=companies.get(id)?.[0]||p.associatedcompanyid||"";
