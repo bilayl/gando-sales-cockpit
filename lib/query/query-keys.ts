@@ -37,6 +37,10 @@ export const queryKeys = {
   pipeline: {
     all: ["pipeline"] as const,
   },
+  crm: {
+    // Les pipelines gando.pro proposés quand la session n'a pas de segment.
+    pipelines: ["crm", "pipelines"] as const,
+  },
   agenda: {
     all: ["agenda"] as const,
   },

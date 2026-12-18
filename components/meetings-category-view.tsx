@@ -4,6 +4,7 @@ import { useState } from "react";
 import { CalendarCheck2, CalendarPlus, ExternalLink, UsersRound } from "lucide-react";
 import { MeetingsView } from "@/components/meetings-view";
 import { SetterMeetingsPanel } from "@/components/setter-meetings-panel";
+import { BREVO_MEETING_URL } from "@/lib/brevo-meeting";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -26,7 +27,7 @@ export function MeetingsCategoryView() {
             </div>
             <Button asChild className="h-9 gap-2">
               <a
-                href="https://meet.brevo.com/gando-presentation/presentation"
+                href={BREVO_MEETING_URL}
                 target="_blank"
                 rel="noreferrer"
               >

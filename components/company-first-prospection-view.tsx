@@ -323,6 +323,8 @@ export function CompanyFirstProspectionView({ role }: { role?: CockpitRole }) {
         open={sessionOpen}
         onOpenChange={setSessionOpen}
         companies={sessionCompanies}
+        segmentId={segmentId}
+        segmentName={currentList?.name}
         onOpenCompany={id => window.open(`/companies/${encodeURIComponent(id)}`, "_blank", "noopener,noreferrer")}
       />
       <NewCompanyDialog

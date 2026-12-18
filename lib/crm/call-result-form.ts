@@ -53,7 +53,7 @@ export type CallResultPayload = {
   resultat: CallResult;
   rappel?: string;     // ISO instant: « À rappeler » and « Échange, à suivre » only
   motif?: string;      // « Écarter » only
-  contactId?: string;  // « Mauvais contact » only
+  contactId?: string;  // « Mauvais contact » (the contact to flag) and « RDV posé » (the contact of the meeting)
   note?: string;
 };
 

@@ -35,6 +35,9 @@ type Props = {
   calledPhone?: string | null;
   // Saves the result. A rejection keeps the window open and shows its message.
   onSave: (payload: CallResultPayload) => Promise<void>;
+  // « RDV posé » saves nothing here: the meeting window opens over this one and
+  // does the saving once the deal exists. Without it, « RDV posé » saves directly.
+  onBookMeeting?: (payload: CallResultPayload) => void;
 };
 
 const RESULT_ICONS: Record<CallResult, LucideIcon> = {
@@ -49,7 +52,7 @@ const RESULT_ICONS: Record<CallResult, LucideIcon> = {
 const FIELD_CLASS = "flex h-9 w-full rounded-md border border-input bg-card px-3 py-1 text-sm shadow-sm transition-colors hover:border-muted-foreground/35 focus-visible:border-primary/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/15 disabled:cursor-not-allowed disabled:opacity-50";
 const LABEL_CLASS = "mb-1.5 block text-sm font-semibold";
 
-export function CallResultDialog({ open, onOpenChange, company, contacts, calledContactId, calledPhone, onSave }: Props) {
+export function CallResultDialog({ open, onOpenChange, company, contacts, calledContactId, calledPhone, onSave, onBookMeeting }: Props) {
   const [saving, setSaving] = useState(false);
 
   return (
@@ -65,6 +68,7 @@ export function CallResultDialog({ open, onOpenChange, company, contacts, called
           setSaving={setSaving}
           onCancel={() => onOpenChange(false)}
           onSave={onSave}
+          onBookMeeting={onBookMeeting}
         />
       </DialogContent>
     </Dialog>
@@ -80,6 +84,7 @@ function CallResultForm({
   setSaving,
   onCancel,
   onSave,
+  onBookMeeting,
 }: Omit<Props, "open" | "onOpenChange"> & { saving: boolean; setSaving: (saving: boolean) => void; onCancel: () => void }) {
   const [values, setValues] = useState<CallResultFormValues>(() => ({
     ...emptyCallResultForm(),
@@ -123,6 +128,11 @@ function CallResultForm({
     const latest = checkCallResultForm(values, company, new Date());
     if (!latest.ok) {
       setNow(new Date());
+      return;
+    }
+    if (latest.payload.resultat === "RDV_POSE" && onBookMeeting) {
+      // Nothing is written yet: this window stays open under the meeting window.
+      onBookMeeting(latest.payload);
       return;
     }
     inFlight.current = true;
