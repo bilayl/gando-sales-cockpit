@@ -3,6 +3,7 @@ export type ReviewMeta = {
   launchDate: string | null;
   closeOverride: string | null;
   firstActivation: string | null;
+  accountId: string | null;
   rampMonths: number;
   ownerOverride: string | null;
   action: string | null;
@@ -24,16 +25,17 @@ export type PipelineReviewRow = {
   lifecycle?: "open" | "signed" | "lost"; signedAt?: string | null;
   companyId?: string | null; crmStageKey?: string | null;
   meta?: ReviewMeta; suggestion?: string | null;
+  actualActivation?: string | null; activationSource?: "Gando" | "Déclarée" | null; activationCount?: number | null;
 };
 export const emptyMeta: ReviewMeta = {
-  annualOverride:null,closeOverride:null,launchDate:null,firstActivation:null,rampMonths:3,ownerOverride:null,
+  annualOverride:null,closeOverride:null,launchDate:null,firstActivation:null,accountId:null,rampMonths:3,ownerOverride:null,
   action:null,actionDue:null,actionOwner:null,actionResult:null,actionDone:false,
   blocker:null,parentId:null,qualification:"auto",
 };
 export const normalize = (s:string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
 export function classifyStage(stage:string, closedWon=false, closed=false): "open" | "signed" | "lost" {
   const s=normalize(stage);
-  if (/\b(perdu|lost|hors cible|pas interesse|pas interesse|annule|refuse)\b/.test(s)) return "lost";
+  if (/\b(perdu|lost|hors cible|pas interesse|annule|refuse)\b/.test(s)) return "lost";
   if (closedWon || /\b(gagne|signed|signe|closed won|caution creee|compte cree)\b/.test(s)) return "signed";
   return closed ? "lost" : "open";
 }
@@ -50,8 +52,11 @@ export function weighted(annual:number|null,probability:number|null) {
 export function actionStatus(row:Pick<PipelineReviewRow,"nextStep"|"dueAt">, now:number) {
   if (!row.nextStep) return "missing";
   if (!row.dueAt || !Number.isFinite(Date.parse(row.dueAt))) return "undated";
-  if (Date.parse(row.dueAt)<now) return "late";
-  if (Date.parse(row.dueAt)<=now+7*86400000) return "week";
+  const due=Date.parse(row.dueAt);
+  const parisDay=(t:number)=>new Intl.DateTimeFormat("en-CA",{year:"numeric",month:"2-digit",day:"2-digit",timeZone:"Europe/Paris"}).format(t);
+  // Date-only review deadlines are due through the end of the Paris calendar day.
+  if (due<now && parisDay(due)!==parisDay(now)) return "late";
+  if (due<=now+7*86400000) return "week";
   return "planned";
 }
 export function stageRank(stage:string){
@@ -72,7 +77,7 @@ export function forecast(row:PipelineReviewRow, month:string, scenario:Scenario=
   if(row.meta?.parentId||row.meta?.qualification==="exclude"||(!included(row)&&row.lifecycle!=="signed"))return null;
   if(row.annual===null||!Number.isFinite(row.annual)||row.annual<0)return null;
   const signed=row.lifecycle==="signed";
-  const launch=monthKey(row.meta?.firstActivation||row.meta?.launchDate), closing=monthKey(signed?row.signedAt||row.closeDate:row.closeDate), target=monthKey(month);
+  const launch=monthKey(row.actualActivation||(!row.meta?.accountId?row.meta?.firstActivation:null)||row.meta?.launchDate), closing=monthKey(signed?row.signedAt||row.closeDate:row.closeDate), target=monthKey(month);
   if(launch===null||target===null||(!signed&&closing===null)||(!signed&&row.probability===null))return null;
   if(!signed&&closing!==null&&launch<closing)return null;
   const delta=target-launch-(!signed&&scenario==="prudent"?1:0);
