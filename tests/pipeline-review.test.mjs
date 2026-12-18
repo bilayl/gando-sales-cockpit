@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { actionStatus, weighted, emptyMeta, classifyStage, included, forecast, totalKnown, snapshotDelta, monthSeries } from "../lib/pipeline-review.ts";
+import { actionStatus, weighted, emptyMeta, classifyStage, included, forecast, totalKnown, snapshotDelta, monthSeries, emptyEconomic, reviewEconomics } from "../lib/pipeline-review.ts";
 test("Forecast excludes unknown amounts and probabilities", () => {
   assert.equal(weighted(12000,.5),6000);
   assert.equal(weighted(null,.5),null);
@@ -27,3 +27,18 @@ test("date réelle Gando prioritaire",()=>assert.equal(forecast(deal({lifecycle:
 test("échéance du jour non en retard",()=>assert.equal(actionStatus(deal(),Date.parse("2027-01-01T19:00:00Z")),"week"));
 test("historique rapproche entrées sorties et révisions",()=>{const before=[deal({id:"1",annual:100}),deal({id:"2",annual:200})],after=[deal({id:"1",annual:120}),deal({id:"2",annual:200,lifecycle:"signed"}),deal({id:"3",annual:60})];const d=snapshotDelta(before,after);assert.equal(d.signed,1);assert.equal(d.newCount,1);assert.equal(d.prior+d.added+d.revised+d.removed,d.current);});
 test("horizon traverse les années",()=>assert.deepEqual(monthSeries(new Date("2026-12-18"),2),["2027-01-01","2027-02-01"]));
+
+test("modèle économique détaillé : adoption, frais et coûts",()=>{
+  const model={...emptyEconomic,eligibleMonthly:1000,adoptionPercent:50,averageDeposit:1000,ratePercent:2.5,partnerPercent:1,insurancePercent:1.14,paymentPercent:1.6,paymentFixed:.35,royalty:2,lossPercent:.5};
+  const r=reviewEconomics(model);
+  assert.equal(r.volume,500);
+  assert.equal(r.monthlyRevenue,12500);
+  assert.equal(r.annual,150000);
+  assert.equal(Math.round(r.contribution),34140);
+});
+test("coûts non renseignés : contribution inconnue, pas une marge fictive",()=>{
+  const model={...emptyEconomic,eligibleMonthly:1000,adoptionPercent:50,averageDeposit:1000,ratePercent:2.5};
+  assert.equal(reviewEconomics(model).annual,150000);
+  assert.equal(reviewEconomics(model).contribution,null);
+  assert.equal(reviewEconomics({...model,averageDeposit:null}),null);
+});
