@@ -72,6 +72,7 @@ async function loadRows(){
   for(const row of rows){
     const meta=metas.get(row.id)??{...emptyMeta};
     row.meta=meta;
+    if(meta.closeOverride&&row.lifecycle!=="signed")row.closeDate=meta.closeOverride;
     if(meta.ownerOverride)row.owner=meta.ownerOverride;
     if(meta.annualOverride!==null){row.annual=meta.annualOverride;row.source="Estimation Cockpit";row.contribution=null;}
     if(meta.action&&!meta.actionDone){row.nextStep=meta.action;row.dueAt=meta.actionDue;}
@@ -97,7 +98,7 @@ function parseMeta(raw:any):ReviewMeta{
   if(!Number.isInteger(raw.rampMonths)||raw.rampMonths<1||raw.rampMonths>12)fail("Montée en charge : 1 à 12 mois.");
   if(!["auto","include","exclude"].includes(raw.qualification))fail("Qualification invalide.");
   if(typeof raw.actionDone!=="boolean")fail("Statut d’action invalide.");
-  return {annualOverride:annual,launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),rampMonths:raw.rampMonths,
+  return {annualOverride:annual,closeOverride:dateValue(raw.closeOverride),launchDate:dateValue(raw.launchDate),firstActivation:dateValue(raw.firstActivation),rampMonths:raw.rampMonths,
     ownerOverride:short(raw.ownerOverride,150),action:short(raw.action),actionDue:dateValue(raw.actionDue),actionOwner:short(raw.actionOwner,150),
     actionResult:short(raw.actionResult,1000),actionDone:raw.actionDone,blocker:short(raw.blocker,1000),parentId:short(raw.parentId,200),qualification:raw.qualification};
 }
@@ -110,6 +111,7 @@ export async function POST(request:NextRequest){
       return Response.json(await processDealRoomAction(body.id,{action:"next_step",nextStep:body.nextStep.trim(),dueAt:body.dueAt}));
     }
     const current=await loadRows();
+    if(current.limited)fail("Lecture incomplète : modification non enregistrée.",409);
     if(body.kind==="snapshot"){
       if(current.limited)fail("Lecture incomplète : revue non enregistrée.",409);
       const rows=current.rows.filter(r=>included(r)||r.lifecycle==="signed");
@@ -123,7 +125,7 @@ export async function POST(request:NextRequest){
     const meta=parseMeta(body.meta);
     if(meta.action&&!meta.actionDone&&(!meta.actionDue||!meta.actionOwner))fail("Une action ouverte nécessite un responsable et une échéance.");
     if(meta.firstActivation&&(row.lifecycle!=="signed"||Date.parse(meta.firstActivation)>Date.now()||(row.signedAt&&Date.parse(meta.firstActivation)<Date.parse(row.signedAt.slice(0,10)))))fail("Première caution : date passée et postérieure à la signature.");
-    if(meta.launchDate&&row.lifecycle!=="signed"&&row.closeDate&&meta.launchDate.slice(0,10)<row.closeDate.slice(0,10))fail("Activation prévue avant le closing.");
+    if(meta.launchDate&&row.lifecycle!=="signed"&&(meta.closeOverride||row.closeDate)&&meta.launchDate.slice(0,10)<(meta.closeOverride||row.closeDate)!.slice(0,10))fail("Activation prévue avant le closing.");
     if(meta.parentId){
       const parent=current.rows.find(r=>r.id===meta.parentId);
       if(!parent||parent.id===row.id||parent.lifecycle==="lost"||parent.meta?.parentId||current.rows.some(r=>r.meta?.parentId===row.id))fail("Rattachement invalide : pas de chaîne ou de cycle.");
