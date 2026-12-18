@@ -6,7 +6,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { readGandoKpiSourceRecords } from "@/lib/gando-kpi-source";
 import { createEmptySD04 } from "@/lib/sd-stage-content";
 import { computeQuickDealEconomics, type GandoEconomics } from "@/lib/quick-deal-economics";
-import { emptyMeta, classifyStage, included, type PipelineReviewRow, type ReviewMeta } from "@/lib/pipeline-review";
+import { emptyMeta, included, type PipelineReviewRow, type ReviewMeta } from "@/lib/pipeline-review";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 const probabilities:Record<string,number>={SD01:.15,SD02:.3,SD03:.5,SD04:.75,SD05:.9};
@@ -30,7 +30,7 @@ async function pages(table:string,columns:string,filter:(q:any)=>any=(q)=>q){
     const {data,error}=await filter(admin.from(table).select(columns)).range(offset,offset+499);
     if(error)throw new Error("Lecture "+table+" impossible : "+error.message);
     rows.push(...(data||[]));
-    if((data||[]).length<500)return {rows,accounts,limited:false};
+    if((data||[]).length<500)return {rows,limited:false};
   }
   return {rows,limited:true};
 }
@@ -96,7 +96,7 @@ async function loadRows(){
     if(meta.blocker)row.blockers=[...row.blockers,meta.blocker];
     if(meta.parentId&&!byId.has(meta.parentId))row.blockers.push("Rattachement non résolu : vérifier le deal parent");
   }
-  return {rows,limited:crm.limited||roomsRes.limited||docsRes.limited||metaRes.limited,generatedAt:new Date().toISOString()};
+  return {rows,accounts,limited:crm.limited||roomsRes.limited||docsRes.limited||metaRes.limited,generatedAt:new Date().toISOString()};
 }
 export async function GET(){
   try{
